@@ -181,7 +181,7 @@ export function SitesDashboard({ signedIn, onSignIn }: Props) {
 
   async function copyInstallSnippet() {
     if (!keyNotice) return;
-    const snippet = '<script src="https://diamond-bot.pages.dev/diamond-bot-widget.js" data-site-key="' + keyNotice.key + '" defer></script>';
+    const snippet = '<script src="https://diamondbot.pages.dev/diamond-bot-widget.js" data-site-key="' + keyNotice.key + '" defer></script>';
     try {
       await navigator.clipboard.writeText(snippet);
       setNotice('Website installation snippet copied. Paste it before your website closing body tag.');
@@ -216,7 +216,7 @@ export function SitesDashboard({ signedIn, onSignIn }: Props) {
       <div><span className="eyebrow">SAVE THIS PUBLIC SITE KEY</span><h3>{keyNotice.siteName}</h3><p>This key identifies the website installation. It is not an admin password, but copy it now because the full value is shown only once.</p></div>
       <code>{keyNotice.key}</code>
       <p>Paste this one-line snippet into your website just before its closing &lt;/body&gt; tag:</p>
-      <code className="widget-install-code">{'<script src="https://diamond-bot.pages.dev/diamond-bot-widget.js" data-site-key="' + keyNotice.key + '" defer></script>'}</code>\n      <div className="site-key-actions"><button className="primary-button" onClick={() => void copyInstallSnippet()}>Copy install snippet</button></div>
+      <code className="widget-install-code">{'<script src="https://diamondbot.pages.dev/diamond-bot-widget.js" data-site-key="' + keyNotice.key + '" defer></script>'}</code>\n      <div className="site-key-actions"><button className="primary-button" onClick={() => void copyInstallSnippet()}>Copy install snippet</button></div>
       <div className="site-key-actions"><button className="primary-button" onClick={() => void copyKey()}>Copy public key</button><button className="text-button" onClick={() => setKeyNotice(null)}>Dismiss</button></div>
     </section>}
     <div className="sites-content-grid">
