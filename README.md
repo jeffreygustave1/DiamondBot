@@ -23,7 +23,7 @@ The snippet loads `https://diamondbot.pages.dev/diamond-bot-widget.js`. Public s
 
 ## Discord server installation status
 
-The Discord interaction handler and command-registration script exist, but a live Discord application has not yet been configured and verified. To finish server installation, the owner must create or select the Discord application, configure its public key on the Worker, register the command using the application ID and bot token held securely, validate the interactions endpoint, and generate the server invite URL. See [Discord setup](docs/DISCORD-INTEGRATION.md).
+The existing Discord application is configured in production (Application ID: `1576875480575905832`), its public key is set on the Worker, and the global `/diamond` command with `help`, `status`, `website`, and `watch-catalog` subcommands was successfully registered. The remaining steps are to confirm Discord's Interactions Endpoint URL accepts signed PING requests and install the bot in the target server. [Add Diamond Bot to a server](https://discord.com/oauth2/authorize?client_id=1576875480575905832&scope=bot%20applications.commands&permissions=0). See [Discord setup](docs/DISCORD-INTEGRATION.md).
 
 ## Architecture and security
 

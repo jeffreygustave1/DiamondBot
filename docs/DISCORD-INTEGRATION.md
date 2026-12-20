@@ -1,5 +1,7 @@
 # Discord server installation
 
+**Existing application status:** Application ID `1576875480575905832` is already configured in the Worker, the matching public key is deployed, and the global `/diamond` command with four subcommands was successfully registered through GitHub Actions. Do not create a duplicate application. The remaining live checks are to confirm the Developer Portal Interactions Endpoint URL accepts a signed PING and to add the bot to the target server.
+
 The API has a signed Discord interactions endpoint and a basic `/diamond` slash command. An optional, separate Windows-hosted voice process is now provided in [`../voice-bot/`](../voice-bot/). It uses the same Discord bot account but runs locally because Cloudflare Workers do not maintain Discord voice gateway connections.
 
 ## One-time application setup

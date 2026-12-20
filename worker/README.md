@@ -22,7 +22,7 @@ The widget script is hosted at `https://diamondbot.pages.dev/diamond-bot-widget.
 
 ## Discord server installation
 
-The signed interaction endpoint and basic `/diamond` slash command are implemented. A live Discord application must still be configured and verified before a server invite is ready. Follow [docs/DISCORD-INTEGRATION.md](../docs/DISCORD-INTEGRATION.md).
+The existing Discord application (ID `1576875480575905832`) and Worker public key are configured, and the global `/diamond` command plus its four subcommands have been registered successfully. The remaining steps are to verify the Developer Portal Interactions Endpoint URL with a signed PING and install the bot in the target server. Follow [docs/DISCORD-INTEGRATION.md](../docs/DISCORD-INTEGRATION.md).
 
 ## Local development
 
