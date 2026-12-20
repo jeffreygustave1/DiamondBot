@@ -367,7 +367,7 @@ jobs:
           test "$widget_message_code" = "201" || { cat /tmp/widget-message.json; exit 1; }
           conversation_id=$(jq -r '.conversation_id' /tmp/widget-message.json)
           test -n "$conversation_id" && test "$conversation_id" != "null"
-          jq -e '.messages | length == 2 and .[0].role == "visitor" and .[0].body == "I need help with my order." and .[1].role == "assistant" and (. [1].body | length > 0)' /tmp/widget-message.json
+          jq -e '.messages | length == 2 and .[0].role == "visitor" and .[0].body == "I need help with my order." and .[1].role == "assistant" and .[1].body != ""' /tmp/widget-message.json
           widget_history_code=$(curl --silent --show-error --output /tmp/widget-history.json --write-out '%{http_code}' \
             -H 'origin: https://site-one.example' \
             "$base/api/widget/messages?site_key=$site_key&conversation_id=$conversation_id")
