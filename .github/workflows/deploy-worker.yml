@@ -3,6 +3,11 @@ name: Diamond Bot production deployment
 on:
   push:
     branches: [main]
+    paths:
+      - "worker/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/deploy-worker.yml"
   workflow_dispatch:
     inputs:
       confirm_deploy:
@@ -12,6 +17,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: diamond-bot-worker-production
+  cancel-in-progress: true
 
 jobs:
   deploy-worker:

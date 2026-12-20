@@ -359,6 +359,40 @@ jobs:
           wrong_origin_code=$(curl --silent --show-error --output /tmp/widget-wrong-origin.json --write-out '%{http_code}' \
             -H 'origin: https://attacker.example' "$base/api/widget/config?site_key=$site_key")
           test "$wrong_origin_code" = "403" || { cat /tmp/widget-wrong-origin.json; exit 1; }
+
+          widget_message_code=$(curl --silent --show-error --output /tmp/widget-message.json --write-out '%{http_code}' \
+            -H 'content-type: application/json' -H 'origin: https://site-one.example' \
+            -X POST "$base/api/widget/messages" \
+            --data "$(jq -n --arg key "$site_key" '{site_key:$key,message:"I need help with my order."}')")
+          test "$widget_message_code" = "201" || { cat /tmp/widget-message.json; exit 1; }
+          conversation_id=$(jq -r '.conversation_id' /tmp/widget-message.json)
+          test -n "$conversation_id" && test "$conversation_id" != "null"
+          jq -e '.messages | length == 2 and .[0].role == "visitor" and .[0].body == "I need help with my order." and .[1].role == "assistant" and (. [1].body | length > 0)' /tmp/widget-message.json
+          widget_history_code=$(curl --silent --show-error --output /tmp/widget-history.json --write-out '%{http_code}' \
+            -H 'origin: https://site-one.example' \
+            "$base/api/widget/messages?site_key=$site_key&conversation_id=$conversation_id")
+          test "$widget_history_code" = "200" || { cat /tmp/widget-history.json; exit 1; }
+          jq -e '.messages | length == 2 and .[0].role == "visitor" and .[1].role == "assistant"' /tmp/widget-history.json
+
+          inbox_code=$(curl --silent --show-error --output /tmp/widget-inbox.json --write-out '%{http_code}' \
+            --cookie "$jar" "$base/api/sites/$site_id/conversations")
+          test "$inbox_code" = "200" || { cat /tmp/widget-inbox.json; exit 1; }
+          jq -e --arg id "$conversation_id" '.conversations | length == 1 and .[0].id == $id and .[0].visitor_message_count == 1' /tmp/widget-inbox.json
+          owner_reply_code=$(curl --silent --show-error --output /tmp/widget-owner-reply.json --write-out '%{http_code}' \
+            --cookie "$jar" -H 'content-type: application/json' -H 'origin: http://localhost:5173' -H 'referer: http://localhost:5173/' \
+            -X POST "$base/api/sites/$site_id/conversations/$conversation_id/messages" \
+            --data '{"message":"Thanks. We will check that for you."}')
+          test "$owner_reply_code" = "201" || { cat /tmp/widget-owner-reply.json; exit 1; }
+          jq -e '.message.role == "owner" and .message.body == "Thanks. We will check that for you."' /tmp/widget-owner-reply.json
+          widget_updated_history_code=$(curl --silent --show-error --output /tmp/widget-updated-history.json --write-out '%{http_code}' \
+            -H 'origin: https://site-one.example' \
+            "$base/api/widget/messages?site_key=$site_key&conversation_id=$conversation_id")
+          test "$widget_updated_history_code" = "200" || { cat /tmp/widget-updated-history.json; exit 1; }
+          jq -e '.messages | length == 3 and .[2].role == "owner" and .[2].body == "Thanks. We will check that for you."' /tmp/widget-updated-history.json
+          second_owner_inbox_code=$(curl --silent --show-error --output /tmp/widget-inbox-forbidden.json --write-out '%{http_code}' \
+            --cookie "$second_jar" "$base/api/sites/$site_id/conversations")
+          test "$second_owner_inbox_code" = "404"
+
           second_site_list_code=$(curl --silent --show-error --output /tmp/second-site-list.json --write-out '%{http_code}' --cookie "$second_jar" "$base/api/sites")
           test "$second_site_list_code" = "200" || { cat /tmp/second-site-list.json; exit 1; }
           jq -e '.sites | length == 0' /tmp/second-site-list.json
@@ -386,7 +420,7 @@ jobs:
           test "$disabled_widget_code" = "403"
           unauthenticated_sites_code=$(curl --silent --show-error --output /tmp/sites-unauthorized.json --write-out '%{http_code}' "$base/api/sites")
           test "$unauthenticated_sites_code" = "401"
-          echo "Auth, communities, chat, invitations, member roles, music, shared listening, voice, video, watch parties and multi-tenant site isolation passed."
+          echo "Auth, communities, chat, invitations, member roles, music, shared listening, voice, video, watch parties, website widget messages, AI fallback, owner replies and tenant isolation passed."
 
       - name: Show Worker logs on failure
         if: failure()
