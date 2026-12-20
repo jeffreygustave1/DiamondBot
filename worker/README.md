@@ -12,13 +12,13 @@ This Cloudflare Worker serves Diamond Bot authentication, website chat, owner in
 
 ## Website installation
 
-1. Sign in at [diamond-bot.pages.dev](https://diamond-bot.pages.dev).
+1. Sign in at [diamondbot.pages.dev](https://diamondbot.pages.dev).
 2. Open **Websites** and register the exact HTTPS origin for the site.
-3. Save the public key and copy the script snippet. The raw key is only shown once at creation/rotation.
+3. Save the public key and copy the installation snippet. The raw key is only shown once at creation/rotation.
 4. Paste the snippet before the closing `</body>` tag and publish the site.
 5. Test a visitor message on the registered origin. Use **View inbox** to read and reply.
 
-The widget URL is `https://diamond-bot.pages.dev/diamond-bot-widget.js`. The browser key is public and origin-scoped; it must never be treated as an admin credential. If lost, rotate the key and update the embed snippet.
+The widget script is hosted at `https://diamondbot.pages.dev/diamond-bot-widget.js`. The browser key is public and origin-scoped; it must never be treated as an admin credential. If lost, rotate the key and update the embed snippet.
 
 ## Discord server installation
 
