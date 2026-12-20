@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://diamond-bot.pages.dev/sitemap.xml
+Sitemap: https://diamondbot.pages.dev/sitemap.xml
