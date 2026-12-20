@@ -17,7 +17,7 @@ async function send(payload, options = {}) {
 const ping = await send({ type: 1 });
 assert.equal(ping.status, 200, 'signed PING must be accepted');
 assert.deepEqual(await ping.json(), { type: 1 });
-for (const [subcommand, expected] of [['help', 'Diamond Bot commands'], ['status', 'connection is responding'], ['website', 'Open Diamond Bot']]) {
+for (const [subcommand, expected] of [['help', 'DIAMOND commands'], ['status', 'DIAMOND API is responding'], ['website', 'Open DIAMOND']]) {
   const response = await send({ type: 2, data: { name: 'diamond', options: [{ name: subcommand, type: 1 }] } });
   assert.equal(response.status, 200, '/' + subcommand + ' must return an interaction response');
   const result = await response.json();
