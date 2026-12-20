@@ -29,7 +29,7 @@
     <input id="site-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the db_site_… key from your Websites dashboard">
     <button id="launch" type="button">Load Diamond Bot</button>
     <div class="status" id="status" role="status" aria-live="polite"></div>
-    <div class="note"><strong>How to test:</strong> Register this exact origin, <code>https://diamond-bot.pages.dev</code>, in your Diamond Bot <a href="/">owner dashboard</a> under <strong>Websites</strong>. Copy the public site key shown once, paste it above, and load the widget. Then send a test message and check the website inbox in your dashboard.</div>
+    <div class="note"><strong>How to test:</strong> Register this exact origin, <code>https://diamondbot.pages.dev</code>, in your Diamond Bot <a href="/">owner dashboard</a> under <strong>Websites</strong>. Copy the public site key shown once, paste it above, and load the widget. Then send a test message and check the website inbox in your dashboard.</div>
   </main>
   <script>
     const button = document.getElementById('launch');
@@ -48,7 +48,7 @@
       button.disabled = true;
       status.textContent = 'Loading Diamond Bot…';
       const script = document.createElement('script');
-      script.src = 'https://diamond-bot.pages.dev/diamond-bot-widget.js';
+      script.src = 'https://diamondbot.pages.dev/diamond-bot-widget.js';
       script.dataset.siteKey = key;
       script.onload = () => { status.textContent = 'Widget script loaded. Use the diamond button in the bottom-right corner to open the chat.'; button.disabled = false; };
       script.onerror = () => { status.textContent = 'The widget script could not be loaded. Please try again later.'; button.disabled = false; };
