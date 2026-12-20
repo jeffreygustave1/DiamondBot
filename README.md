@@ -4,13 +4,13 @@ Diamond Bot is an independent website-support and community bot platform. Websit
 
 ## Live website installation
 
-1. Open [Diamond Bot](https://diamond-bot.pages.dev) and create/sign in to your account.
+1. Open [Diamond Bot](https://diamondbot.pages.dev) and create/sign in to your account.
 2. Open **Websites** and register the exact HTTPS origin (for example, `https://example.com`; do not include a page path).
 3. Save the public site key shown after registration. The dashboard also provides a copyable installation snippet.
 4. Paste the snippet into the website template immediately before `</body>`, then publish the site.
 5. Open the published site from its registered origin and send a test message. Return to **Websites → View inbox** to inspect the conversation and reply as the owner.
 
-The snippet loads `https://diamond-bot.pages.dev/diamond-bot-widget.js`. Public site keys identify an installation; they are not administrative credentials. Never place private credentials or a Discord bot token in browser code. If the original key is no longer available, use **Rotate key** and replace the old snippet.
+The snippet loads `https://diamondbot.pages.dev/diamond-bot-widget.js`. Public site keys identify an installation; they are not administrative credentials. Never place private credentials or a Discord bot token in browser code. If the original key is no longer available, use **Rotate key** and replace the old snippet.
 
 ## Current capabilities
 
