@@ -1,5 +1,5 @@
 const FAVICON_GIF_URL =
-  'https://diamond-lounge.pages.dev/diamond-favicon.gif';
+  'https://diamond-bot.pages.dev/diamond.gif';
 
 type GifFrame = {
   patch: Uint8ClampedArray;
