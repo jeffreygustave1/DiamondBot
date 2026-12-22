@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<defs><linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f8fbff"/><stop offset="1" stop-color="#dce8f8"/></linearGradient></defs>
+<rect width="512" height="512" rx="112" fill="url(#b)"/>
+<rect x="18" y="18" width="476" height="476" rx="98" fill="none" stroke="#8da9cf" stroke-width="8"/>
+<path d="M256 76 404 158 404 354 256 436 108 354 108 158Z" fill="none" stroke="#5477a8" stroke-width="10"/>
+<path d="M160 206h192v132H160z" rx="26" fill="#fff" stroke="#5477a8" stroke-width="9"/>
+<circle cx="218" cy="267" r="13" fill="#5477a8"/><circle cx="294" cy="267" r="13" fill="#5477a8"/>
+<path d="M216 306q40 28 80 0" fill="none" stroke="#5477a8" stroke-width="9" stroke-linecap="round"/>
+<path d="M256 160v-28m-18 0h36" stroke="#5477a8" stroke-width="9" stroke-linecap="round"/>
+<text x="256" y="394" text-anchor="middle" font-family="Arial,sans-serif" font-size="31" font-weight="700" letter-spacing="7" fill="#35547e">BOT</text>
+</svg>
