@@ -32,27 +32,27 @@ assert.ok(!discovery.scopes_supported.includes('email'), 'Recovery email must no
 assert.ok(discovery.token_endpoint_auth_methods_supported.includes('none'), 'Public PKCE clients must be advertised');
 assert.ok(discovery.jwks_uri, 'OIDC issuer must publish signing keys');
 
-const clientResponse = await fetch(`${base}${authPath}/oauth2/create-client`, {
-  method: 'POST',
-  headers: { ...headers, 'content-type': 'application/json' },
-  body: JSON.stringify({
-    client_name: 'DIAMOND ID CI',
-    redirect_uris: [`${base}/oidc-callback`],
-    token_endpoint_auth_method: 'none',
-    application_type: 'native',
-    scope: 'openid profile',
-  }),
-});
-const clientBody = await clientResponse.json();
-assert.ok([200, 201].includes(clientResponse.status), `Public OAuth client registration failed: ${JSON.stringify(clientBody)}`);
-const clientId = clientBody.client_id || clientBody.client?.client_id;
-assert.ok(clientId, 'Public OAuth client ID must be returned');
+const firstPartyClients = [
+  { name: 'DiamondChat', clientId: 'BHmD7n2Hj6lutrs6rDHs9p8TIQTmGWx3' },
+  { name: 'DiamondSite', clientId: 'xmc1CgdM5IByyuwAOFKOLPmvH6eBiyhc' },
+  { name: 'Diamond Lounge', clientId: '2zX1FarFbtg1dn5mgru4acm0cFGOSXvn' },
+  { name: 'DiamondLux', clientId: 'QJABHzWBTzeyHTSd4aXgZ0uLcJXSNS3h' },
+];
+for (const firstParty of firstPartyClients) {
+  const response = await fetch(`${base}${authPath}/oauth2/public-client?client_id=${encodeURIComponent(firstParty.clientId)}`, { headers });
+  const payload = await response.json();
+  assert.equal(response.status, 200, `${firstParty.name} must be registered as a public OIDC client: ${JSON.stringify(payload)}`);
+  const client = payload.client || payload;
+  assert.equal(client.name || client.client_name, firstParty.name);
+  assert.equal(client.tokenEndpointAuthMethod || client.token_endpoint_auth_method, 'none');
+}
+const clientId = firstPartyClients[1].clientId;
+const redirectUri = 'https://diamondsite.pages.dev/auth/diamond/callback';
 
 const verifier = randomBytes(32).toString('base64url');
 const challenge = createHash('sha256').update(verifier).digest('base64url');
 const state = randomBytes(18).toString('base64url');
 const nonce = randomBytes(18).toString('base64url');
-const redirectUri = `${base}/oidc-callback`;
 const authorize = new URL(`${base}${authPath}/oauth2/authorize`);
 for (const [key, value] of Object.entries({
   response_type: 'code',
@@ -78,7 +78,7 @@ assert.equal(consentUrl.pathname, '/consent', 'A new public client must require 
 const consentInfoResponse = await fetch(`${base}/api/identity/consent-info${consentUrl.search}`, { headers });
 assert.equal(consentInfoResponse.status, 200, 'Consent details must be verified server-side');
 const consentInfo = await consentInfoResponse.json();
-assert.equal(consentInfo.clientName, 'DIAMOND ID CI');
+assert.equal(consentInfo.clientName, 'DiamondSite');
 assert.deepEqual(new Set(consentInfo.scopes), new Set(['openid', 'profile']));
 
 const params = consentUrl.searchParams;
@@ -93,8 +93,8 @@ const consentBody = await consentResponse.json();
 assert.equal(consentResponse.status, 200, `Consent failed: ${JSON.stringify(consentBody)}`);
 assert.ok(consentBody.url, 'Consent must return the next authorization URL');
 const callback = new URL(consentBody.url, base);
-assert.equal(callback.origin, new URL(base).origin);
-assert.equal(callback.pathname, '/oidc-callback');
+assert.equal(callback.origin, 'https://diamondsite.pages.dev');
+assert.equal(callback.pathname, '/auth/diamond/callback');
 assert.equal(callback.searchParams.get('state'), state, 'OAuth state must round-trip');
 const code = callback.searchParams.get('code');
 assert.ok(code, 'Authorization code must be returned');
