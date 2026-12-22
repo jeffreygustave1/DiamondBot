@@ -211,7 +211,7 @@ jobs:
             --cookie-jar "$second_jar" --cookie "$second_jar" \
             -H 'content-type: application/json' -H 'origin: http://localhost:5173' -H 'referer: http://localhost:5173/' \
             -X POST "$base/api/auth/sign-up/email" \
-            --data "$(jq -n --arg name 'Diamond Bot Invitee' --arg email "invitee-$TEST_EMAIL" --arg password "$password" '{name:$name,email:$email,password:$password}')")
+            --data "$(jq -n --arg name 'Diamond Bot Invitee' --arg email "invitee-$TEST_EMAIL" --arg password "$password" --arg username "invitee-$TEST_USERNAME" '{name:$name,email:$email,password:$password,username:$username,displayUsername:$username}')")
           test "$second_signup_code" = "200" || { cat /tmp/second-signup.json; exit 1; }
 
           join_code=$(curl --silent --show-error --output /tmp/invite-join.json --write-out '%{http_code}' \
