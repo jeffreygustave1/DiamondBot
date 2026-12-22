@@ -9,3 +9,17 @@
 
 /* Enlarge only the sign-in diamond artwork without changing its layout footprint. */
 .auth-diamond{transform:scale(7);transform-origin:center center;pointer-events:none!important;position:relative;z-index:0}.auth-dialog form,.auth-dialog label,.auth-dialog input,.auth-dialog button{position:relative;z-index:1}.auth-dialog .auth-diamond{user-select:none;-webkit-user-drag:none}
+
+
+.auth-provider-list{display:grid;gap:10px;margin-top:22px}
+.auth-provider{width:100%;min-height:54px;display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid #dce6f3;border-radius:13px;background:#fff;color:#203653;font:inherit;font-weight:650;text-align:left;cursor:pointer}
+.auth-provider:disabled{opacity:.58;cursor:not-allowed}
+.auth-provider:not(:disabled):hover{border-color:#9bbbd8;background:#f8fbff}
+.auth-provider-icon{width:30px;height:30px;display:grid;place-items:center;flex:0 0 30px;border-radius:9px;background:#f0f4f8;color:#263b55;font-size:19px}
+.google-mark{font-weight:800;color:#4285f4}
+.apple-mark{background:#111;color:#fff}
+.auth-provider>span:nth-child(2){flex:1}
+.auth-provider small{font-size:10px;font-weight:600;color:#8794a5}
+.auth-provider-arrow{color:#9a753a}
+.auth-provider-diamond{border-color:#cdbb91;background:linear-gradient(110deg,#fff,#fcfaf5)}
+.auth-provider-diamond .auth-provider-icon{background:#f5efe2;color:#9a753a}
