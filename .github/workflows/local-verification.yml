@@ -69,6 +69,7 @@ jobs:
       - name: Test account creation, session, sign-out and sign-in
         env:
           TEST_EMAIL: diamond-bot-ci-${{ github.run_id }}-${{ github.run_attempt }}@example.com
+          TEST_USERNAME: ci-${{ github.run_id }}
         run: |
           set -euo pipefail
           base="http://127.0.0.1:8787"
@@ -81,9 +82,9 @@ jobs:
             -H 'origin: http://localhost:5173' \
             -H 'referer: http://localhost:5173/' \
             -X POST "$base/api/auth/sign-up/email" \
-            --data "$(jq -n --arg name 'Diamond Bot CI' --arg email "$TEST_EMAIL" --arg password "$password" '{name:$name,email:$email,password:$password}')")
+            --data "$(jq -n --arg name 'Diamond Bot CI' --arg email "$TEST_EMAIL" --arg password "$password" --arg username "$TEST_USERNAME" '{name:$name,email:$email,password:$password,username:$username,displayUsername:$username}')")
           test "$signup_code" = "200" || { cat /tmp/signup.json; exit 1; }
-          jq -e '.user.id and .user.email' /tmp/signup.json
+          jq -e --arg username "$TEST_USERNAME" '.user.id and .user.email and .user.username == $username' /tmp/signup.json
 
           me_code=$(curl --silent --show-error --output /tmp/me.json --write-out '%{http_code}' \
             --cookie "$jar" "$base/api/me")
