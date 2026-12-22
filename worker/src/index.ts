@@ -40,7 +40,7 @@ function createAuth(env: Env) {
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.APP_ORIGIN,
     trustedOrigins: [env.APP_ORIGIN],
-    plugins: [username()],
+    plugins: [username({ minUsernameLength: 3, maxUsernameLength: 32, usernameValidator: (value) => /^[A-Za-z0-9._-]+$/.test(value) })],
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 12,
