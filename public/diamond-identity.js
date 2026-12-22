@@ -190,7 +190,7 @@
     });
     const userInfo = await userInfoResponse.json();
     if (!userInfoResponse.ok || userInfo.sub !== idClaims.sub) throw new Error('DIAMOND could not verify the account profile.');
-    const diamondId = userInfo[claimName] || idClaims[claimName];
+    const diamondId = userInfo.preferred_username || userInfo[claimName] || idClaims.preferred_username || idClaims[claimName];
     if (!diamondId) throw new Error('This account does not have a DIAMOND ID yet.');
     const identity = {
       sub: userInfo.sub,
