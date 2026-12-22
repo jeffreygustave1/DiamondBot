@@ -144,6 +144,12 @@ jobs:
           test "$diamond_me_code" = "200" || { cat /tmp/diamond-id-me.json; exit 1; }
           jq -e --arg email "$diamond_email" '.user.email == $email' /tmp/diamond-id-me.json
 
+          DIAMOND_BASE_URL="$base" \
+          DIAMOND_APP_ORIGIN="http://localhost:5173" \
+          DIAMOND_COOKIE_JAR="$diamond_jar" \
+          DIAMOND_USERNAME="$diamond_username" \
+          node scripts/test-diamond-oidc.mjs
+
           community_code=$(curl --silent --show-error --output /tmp/community.json --write-out '%{http_code}' \
             --cookie "$jar" \
             -H 'content-type: application/json' \
