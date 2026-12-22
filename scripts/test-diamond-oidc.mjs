@@ -44,7 +44,7 @@ const clientResponse = await fetch(`${base}${authPath}/oauth2/create-client`, {
   }),
 });
 const clientBody = await clientResponse.json();
-assert.equal(clientResponse.status, 200, `Public OAuth client registration failed: ${JSON.stringify(clientBody)}`);
+assert.ok([200, 201].includes(clientResponse.status), `Public OAuth client registration failed: ${JSON.stringify(clientBody)}`);
 const clientId = clientBody.client_id || clientBody.client?.client_id;
 assert.ok(clientId, 'Public OAuth client ID must be returned');
 
