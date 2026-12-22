@@ -51,9 +51,9 @@ The SDK stores only the minimal identity profile in sessionStorage. It does not 
 ## Application session bridges
 
 - **DiamondChat:** the Pages Function validates the issuer access token through UserInfo, links the stable OIDC subject to a local DiamondChat account, and creates a secure local session. Existing email accounts can be linked while signed in. The recovery email is not copied into DiamondChat.
-- **Diamond Lounge:** the premium Worker validates the issuer access token and mints a Firebase custom token using the existing Firebase service-account secret. The Firebase UID is deterministically derived from the OIDC subject, so the same DIAMOND ID resolves to the same Firebase account across devices. The custom Firebase claims include diamondId and identityProvider=diamond, not the recovery email.
-- **DiamondSite:** uses the shared OIDC client for browser identity and profile personalization. A server-backed account session can be added when DiamondSite adds account-owned data.
-- **DiamondLux:** uses the shared OIDC client for browser identity and future order/profile personalization. Checkout can continue to request a separate billing email when needed; the recovery email is not automatically disclosed.
+- **Diamond Lounge:** the premium Worker bridge source validates the issuer access token and mints a Firebase custom token using the existing Firebase service-account secret. The Firebase UID is deterministically derived from the OIDC subject, so the same DIAMOND ID resolves to the same Firebase account across devices. The custom Firebase claims include diamondId and identityProvider=diamond, not the recovery email. Its isolated RSA-signature test is in place; the production Worker deployment still needs a GitHub Actions Cloudflare token with Workers Scripts Write permission.
+- **DiamondSite:** the shared OIDC client and profile entry point are deployed for browser identity and profile personalization. A server-backed account session can be added when DiamondSite adds account-owned data.
+- **DiamondLux:** the shared OIDC client and profile entry point are deployed for browser identity and future order/profile personalization. Checkout can continue to request a separate billing email when needed; the recovery email is not automatically disclosed.
 
 ## Future DIAMOND phone
 
@@ -79,4 +79,4 @@ The repository's local integration test covers:
 - Recovery-email privacy (no email claim in the default profile).
 - Authorization-code replay rejection.
 
-Production database migration must succeed before the issuer is enabled on the live API. The D1 free-tier daily row-read limit is currently exhausted; the deployment workflow is scheduled to retry after the midnight UTC reset. Do not mark production identity as live until that migration and the post-deploy discovery/JWKS check succeed.
+Production database migration must succeed before the issuer is enabled on the live API. The D1 free-tier daily row-read limit is currently exhausted; the deployment workflow is scheduled to retry at 00:10 UTC. The local full OIDC integration test passes, including PKCE, consent, ID token, UserInfo, preferred_username, recovery-email privacy and code-replay checks. Do not mark production identity as live until the production migration and post-deploy discovery/JWKS check succeed.
