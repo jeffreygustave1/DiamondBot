@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/build-diamond-gif.yml"
       - "scripts/build_diamond_gif.py"
+      - "scripts/build_tab_favicon.py"
   workflow_dispatch:
 permissions:
   contents: write
@@ -26,11 +27,16 @@ jobs:
           DIAMOND_COLORWAY: "pink"
           DIAMOND_OUTPUT: "public/diamondbot-animated.gif"
         run: python scripts/build_diamond_gif.py
-      - name: Commit generated animated GIF
+      - name: Generate cropped tab favicon
+        env:
+          DIAMOND_SOURCE: "public/diamondbot-animated.gif"
+          DIAMOND_TAB_OUTPUT: "public/diamondbot-tab.gif"
+        run: python scripts/build_tab_favicon.py
+      - name: Commit generated animated GIF and tab favicon
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "public/diamondbot-animated.gif"
+          git add "public/diamondbot-animated.gif" "public/diamondbot-tab.gif"
           if git diff --cached --quiet; then
             echo "No generated asset changes."
           else
