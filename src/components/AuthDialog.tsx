@@ -2,30 +2,42 @@ import { FormEvent, useState } from 'react';
 import { authClient } from '../lib/auth-client';
 
 type Props = { onClose: () => void };
+type Method = 'choose' | 'email' | 'diamond';
 
 export function AuthDialog({ onClose }: Props) {
+  const [method, setMethod] = useState<Method>('choose');
   const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-up');
   const [name, setName] = useState('');
+  const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  function changeMethod(next: Method) {
+    setError('');
+    setMethod(next);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError('');
     setBusy(true);
     try {
-      const result = mode === 'sign-up'
-        ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password })
-        : await authClient.signIn.email({ email: email.trim(), password });
+      const result = method === 'diamond'
+        ? mode === 'sign-up'
+          ? await authClient.signUp.email({ name: name.trim(), username: username.trim().toLowerCase(), email: email.trim(), password })
+          : await authClient.signIn.username({ username: username.trim().toLowerCase(), password })
+        : mode === 'sign-up'
+          ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password })
+          : await authClient.signIn.email({ email: email.trim(), password });
       if (result.error) {
         setError(result.error.message || 'We could not complete that request.');
         return;
       }
       onClose();
     } catch {
-      setError('The account service could not be reached. Check that the Diamond Bot API is running.');
+      setError('The Diamond identity service could not be reached. Please try again.');
     } finally {
       setBusy(false);
     }
@@ -36,18 +48,40 @@ export function AuthDialog({ onClose }: Props) {
       <section className="auth-dialog" role="dialog" aria-modal="true" aria-labelledby="auth-title">
         <button className="auth-close" type="button" onClick={onClose} aria-label="Close">×</button>
         <img className="auth-diamond" src="/diamond.gif" alt="" />
-        <div className="eyebrow">YOUR DIAMOND BOT ACCOUNT</div>
-        <h2 id="auth-title">{mode === 'sign-up' ? 'Create your account' : 'Welcome back'}</h2>
-        <p>{mode === 'sign-up' ? 'One account for all your communities.' : 'Sign in to continue to your communities.'}</p>
-        <form onSubmit={submit}>
-          {mode === 'sign-up' && <label>Your name<input autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} placeholder="Your display name" /></label>}
-          <label>Email address<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder="you@example.com" /></label>
-          <label>Password<input type="password" autoComplete={mode === 'sign-up' ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} required minLength={12} maxLength={128} placeholder="At least 12 characters" /></label>
-          {error && <div className="auth-error" role="alert">{error}</div>}
-          <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'sign-up' ? 'Create account' : 'Sign in'} <span>→</span></button>
-        </form>
-        <div className="auth-switch">{mode === 'sign-up' ? 'Already have an account?' : 'New to Diamond Bot?'} <button type="button" onClick={() => { setError(''); setMode(mode === 'sign-up' ? 'sign-in' : 'sign-up'); }}> {mode === 'sign-up' ? 'Sign in' : 'Create an account'}</button></div>
-        <small className="auth-footnote">Use a unique password. Email verification and password-reset email delivery will be connected before public launch.</small>
+        <div className="eyebrow">YOUR DIAMOND ACCOUNT</div>
+        <h2 id="auth-title">{method === 'choose' ? 'Welcome to DIAMOND' : mode === 'sign-up' ? 'Create your account' : 'Welcome back'}</h2>
+        {method === 'choose' ? (
+          <>
+            <p>One identity for the Diamond ecosystem.</p>
+            <div className="auth-provider-list">
+              <button type="button" className="auth-provider" disabled aria-disabled="true"><span className="auth-provider-icon google-mark">G</span><span>Continue with Google</span><small>Setup required</small></button>
+              <button type="button" className="auth-provider" disabled aria-disabled="true"><span className="auth-provider-icon apple-mark">●</span><span>Continue with Apple</span><small>Setup required</small></button>
+              <button type="button" className="auth-provider" onClick={() => changeMethod('email')}><span className="auth-provider-icon">✉</span><span>Continue with email</span><span className="auth-provider-arrow">→</span></button>
+              <button type="button" className="auth-provider auth-provider-diamond" onClick={() => changeMethod('diamond')}><span className="auth-provider-icon">◇</span><span>Continue with DIAMOND</span><span className="auth-provider-arrow">→</span></button>
+            </div>
+            <small className="auth-footnote">Google and Apple sign-in will become available after their provider credentials are configured. DIAMOND ID and email/password are available through this account service.</small>
+          </>
+        ) : (
+          <>
+            <p>{method === 'diamond' ? 'Your own Diamond ID. It does not need to end in @diamond.com.' : 'Use any valid email address. It does not need to be Gmail or iCloud.'}</p>
+            <form onSubmit={submit}>
+              {mode === 'sign-up' && <label>Your name<input autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} placeholder="Your display name" /></label>}
+              {method === 'diamond' ? (
+                <>
+                  <label>DIAMOND ID<input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required minLength={3} maxLength={32} pattern="[A-Za-z0-9._-]+" title="Use 3–32 letters, numbers, dots, underscores, or hyphens." placeholder="Choose your Diamond ID" /></label>
+                  {mode === 'sign-up' && <label>Recovery email<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder="example@gmail.com or any email" /></label>}
+                </>
+              ) : (
+                <label>Email address<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder="you@example.com" /></label>
+              )}
+              <label>Password<input type="password" autoComplete={mode === 'sign-up' ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} required minLength={12} maxLength={128} placeholder="At least 12 characters" /></label>
+              {error && <div className="auth-error" role="alert">{error}</div>}
+              <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'sign-up' ? 'Create account' : 'Sign in'} <span>→</span></button>
+            </form>
+            <div className="auth-switch">{mode === 'sign-up' ? 'Already have an account?' : 'New here?'} <button type="button" onClick={() => { setError(''); setMode(mode === 'sign-up' ? 'sign-in' : 'sign-up'); }}>{mode === 'sign-up' ? 'Sign in' : 'Create an account'}</button></div>
+            <div className="auth-switch"><button type="button" onClick={() => changeMethod('choose')}>← All sign-in options</button></div>
+          </>
+        )}
       </section>
     </div>
   );
