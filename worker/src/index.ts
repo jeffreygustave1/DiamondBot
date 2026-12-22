@@ -146,9 +146,10 @@ export default {
       }
       let destination = redirectUri;
       try { destination = new URL(redirectUri).host || redirectUri; } catch { /* native app URI: show the full registered URI */ }
+      const publicClient = client.client || client;
       return Response.json({
-        clientName: client.name || 'Connected application',
-        clientWebsite: client.uri || null,
+        clientName: publicClient.name || publicClient.clientName || publicClient.client_name || 'Connected application',
+        clientWebsite: publicClient.uri || publicClient.clientUri || publicClient.client_uri || null,
         destination,
         scopes: (params.get('scope') || '').split(/\\s+/).filter(Boolean),
       }, { headers: { 'cache-control': 'no-store' } });
