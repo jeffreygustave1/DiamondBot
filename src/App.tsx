@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { authClient } from './lib/auth-client';
 import { AuthDialog } from './components/AuthDialog';
+import { OAuthConsentPage } from './components/OAuthConsentPage';
 import { SitesDashboard } from './components/SitesDashboard';
 import './auth.css';
 
@@ -32,7 +33,7 @@ const sections: { label: Section; icon: string; detail: string }[] = [
 
 function App() {
   const [active, setActive] = useState<Section>('Overview');
-  const [authOpen, setAuthOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(() => window.location.pathname === '/sign-in');
   const [communities, setCommunities] = useState<Community[]>([]);
   const [communitiesLoading, setCommunitiesLoading] = useState(false);
   const [communityName, setCommunityName] = useState('');
@@ -745,7 +746,7 @@ function App() {
     }
   }
 
-  return (
+  if (window.location.pathname === '/consent') return <OAuthConsentPage />;\n\n  return (
     <div className="app-shell">
       <aside className="sidebar">
         <a className="brand" href="#home" aria-label="Diamond Bot home">
