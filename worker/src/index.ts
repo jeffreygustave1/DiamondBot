@@ -40,7 +40,7 @@ function createAuth(env: Env) {
     database: env.DB,
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.APP_ORIGIN,
-    trustedOrigins: [env.APP_ORIGIN],
+    trustedOrigins: [env.APP_ORIGIN, 'https://diamondchat.pages.dev', 'https://diamondsite.pages.dev', 'https://diamond-lounge.pages.dev', 'https://diamondlux.pages.dev'],
     disabledPaths: ['/token'],
     plugins: [
       username({ minUsernameLength: 3, maxUsernameLength: 32, usernameValidator: (value) => /^[A-Za-z0-9._-]+$/.test(value) }),
