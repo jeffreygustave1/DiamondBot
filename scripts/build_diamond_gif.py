@@ -5,7 +5,7 @@ from urllib.request import urlopen
 from PIL import Image, ImageSequence
 import os
 
-SOURCE = "https://raw.githubusercontent.com/jeffreygustave1/diamondlounge/main/diamond-favicon.gif"
+SOURCE = "https://raw.githubusercontent.com/jeffreygustave1/diamondlounge/main/diamond.gif"
 COLORWAY = os.environ["DIAMOND_COLORWAY"]
 OUTPUT = os.environ["DIAMOND_OUTPUT"]
 TARGET_HUES = {"pink": 0.94, "dark-brown": 0.075, "green": 0.34}
