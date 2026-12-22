@@ -1,4 +1,5 @@
 import { betterAuth } from 'better-auth';
+import { APIError } from 'better-auth/api';
 import { username, jwt } from 'better-auth/plugins';
 import { oauthProvider, verifyOAuthQueryParams } from '@better-auth/oauth-provider';
 import { handleSiteRoutes } from './sites';
@@ -67,6 +68,20 @@ function createAuth(env: Env) {
           : {},
       }),
     ],
+    databaseHooks: {
+      user: {
+        create: {
+          before: async (user) => {
+            if (typeof user.username !== 'string' || !/^[A-Za-z0-9._-]{3,32}$/.test(user.username)) {
+              throw new APIError('BAD_REQUEST', {
+                message: 'Every DIAMOND account must have a unique DIAMOND ID between 3 and 32 characters.',
+              });
+            }
+            return { data: user };
+          },
+        },
+      },
+    },
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 12,
