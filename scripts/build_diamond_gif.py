@@ -55,3 +55,12 @@ check = Image.open(OUTPUT)
 if getattr(check, "n_frames", 1) != len(frames):
     raise SystemExit("Frame-count verification failed")
 print(f"Created {OUTPUT}: {len(frames)} frames, colorway={COLORWAY}")
+
+
+# Build a tightly-cropped, transparent favicon variant without changing the page-logo GIF.
+from pathlib import Path
+import subprocess, sys
+source_path = os.environ["DIAMOND_OUTPUT"]
+tab_path = source_path.replace("-animated.gif", "-tab.gif")
+subprocess.run([sys.executable, "scripts/build_tab_favicon.py"], check=True,
+               env={**os.environ, "DIAMOND_SOURCE": source_path, "DIAMOND_TAB_OUTPUT": tab_path})
