@@ -32,6 +32,24 @@ assert.ok(!discovery.scopes_supported.includes('email'), 'Recovery email must no
 assert.ok(discovery.token_endpoint_auth_methods_supported.includes('none'), 'Public PKCE clients must be advertised');
 assert.ok(discovery.jwks_uri, 'OIDC issuer must publish signing keys');
 
+for (const origin of [
+  'https://diamondchat.pages.dev',
+  'https://diamondsite.pages.dev',
+  'https://diamond-lounge.pages.dev',
+  'https://diamondlux.pages.dev',
+]) {
+  const preflight = await fetch(`${base}${authPath}/oauth2/userinfo`, {
+    method: 'OPTIONS',
+    headers: {
+      origin,
+      'access-control-request-method': 'GET',
+      'access-control-request-headers': 'authorization',
+    },
+  });
+  assert.ok([200, 204].includes(preflight.status), `OIDC UserInfo CORS preflight failed for ${origin}`);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+}
+
 const firstPartyClients = [
   { name: 'DiamondChat', clientId: 'BHmD7n2Hj6lutrs6rDHs9p8TIQTmGWx3' },
   { name: 'DiamondSite', clientId: 'xmc1CgdM5IByyuwAOFKOLPmvH6eBiyhc' },
@@ -114,6 +132,14 @@ const tokenResponse = await fetch(`${base}${authPath}/oauth2/token`, {
 const tokens = await tokenResponse.json();
 assert.equal(tokenResponse.status, 200, `PKCE token exchange failed: ${JSON.stringify(tokens)}`);
 assert.ok(tokens.access_token && tokens.id_token, 'OIDC token response must include access and ID tokens');
+
+const jwksPath = new URL(discovery.jwks_uri).pathname;
+const jwksResponse = await fetch(`${base}${jwksPath}`);
+assert.equal(jwksResponse.status, 200, 'Issuer JWKS endpoint must respond');
+const jwks = await jwksResponse.json();
+assert.ok(jwks.keys?.length > 0, 'Issuer must publish at least one signing key');
+const idTokenHeader = JSON.parse(Buffer.from(tokens.id_token.split('.')[0], 'base64url').toString('utf8'));
+assert.ok(jwks.keys.some((key) => key.kid === idTokenHeader.kid), 'ID token signing key must be present in JWKS');
 
 const idClaims = JSON.parse(Buffer.from(tokens.id_token.split('.')[1], 'base64url').toString('utf8'));
 assert.equal(idClaims.aud, clientId);
