@@ -6,7 +6,7 @@ type Method = 'choose' | 'email' | 'diamond';
 
 export function AuthDialog({ onClose }: Props) {
   const [method, setMethod] = useState<Method>('choose');
-  const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-up');
+  const [mode, setMode] = useState<'sign-in' | 'sign-up'>(() => window.location.pathname === '/sign-in' ? 'sign-in' : 'sign-up');
   const [name, setName] = useState('');
   const [diamondId, setDiamondId] = useState('');
   const [email, setEmail] = useState('');
