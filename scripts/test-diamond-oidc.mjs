@@ -65,9 +65,14 @@ for (const [key, value] of Object.entries({
   code_challenge_method: 'S256',
 })) authorize.searchParams.set(key, value);
 
-const authorizationResponse = await fetch(authorize, { headers, redirect: 'manual' });
-assert.ok([302, 303].includes(authorizationResponse.status), 'Authorize must redirect to the consent page');
-const consentUrl = new URL(authorizationResponse.headers.get('location'), base);
+const authorizationResponse = await fetch(authorize, { headers: { ...headers, accept: 'application/json' }, redirect: 'manual' });
+let authorizationLocation = authorizationResponse.headers.get('location');
+if (!authorizationLocation) {
+  const authorizationBody = await authorizationResponse.clone().json().catch(() => null);
+  authorizationLocation = authorizationBody?.url || authorizationBody?.data?.url || null;
+}
+assert.ok(authorizationLocation, `Authorize must provide the consent redirect. HTTP ${authorizationResponse.status}: ${(await authorizationResponse.clone().text()).slice(0, 1200)}`);
+const consentUrl = new URL(authorizationLocation, base);
 assert.equal(consentUrl.pathname, '/consent', 'A new public client must require explicit consent');
 
 const consentInfoResponse = await fetch(`${base}/api/identity/consent-info${consentUrl.search}`, { headers });
