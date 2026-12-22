@@ -746,7 +746,9 @@ function App() {
     }
   }
 
-  if (window.location.pathname === '/consent') return <OAuthConsentPage />;\n\n  return (
+  if (window.location.pathname === '/consent') return <OAuthConsentPage />;
+
+  return (
     <div className="app-shell">
       <aside className="sidebar">
         <a className="brand" href="#home" aria-label="Diamond Bot home">
