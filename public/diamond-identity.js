@@ -158,6 +158,20 @@
     const tokens = await tokenResponse.json();
     if (!tokenResponse.ok || !tokens.access_token || !tokens.id_token) throw new Error(tokens.error_description || 'DIAMOND could not complete the sign-in.');
     const idClaims = await verifyIdToken(tokens.id_token, pending.nonce);
+    let firebaseCustomToken = null;
+    const firebaseBridgeUrl = script.dataset.firebaseBridgeUrl || '';
+    if (firebaseBridgeUrl) {
+      const bridgeResponse = await fetch(firebaseBridgeUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ accessToken: tokens.access_token }),
+        credentials: 'omit',
+        cache: 'no-store',
+      });
+      const bridgeResult = await bridgeResponse.json();
+      if (!bridgeResponse.ok || !bridgeResult.customToken) throw new Error(bridgeResult.error || 'The DIAMOND-to-Firebase bridge could not complete sign-in.');
+      firebaseCustomToken = bridgeResult.customToken;
+    }
     const sessionEndpoint = script.dataset.sessionEndpoint || '';
     if (sessionEndpoint) {
       const sessionResponse = await fetch(sessionEndpoint, {
@@ -196,7 +210,7 @@
     history.replaceState(history.state, '', url.pathname + url.search + url.hash);
     updateButton();
     setStatus(`Connected as @${diamondId}`);
-    window.dispatchEvent(new CustomEvent('diamond:authenticated', { detail: { ...identity } }));
+    window.dispatchEvent(new CustomEvent('diamond:authenticated', { detail: { ...identity, firebaseCustomToken } }));
   }
 
   function signOut() {
