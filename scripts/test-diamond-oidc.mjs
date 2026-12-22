@@ -118,6 +118,7 @@ assert.ok(tokens.access_token && tokens.id_token, 'OIDC token response must incl
 const idClaims = JSON.parse(Buffer.from(tokens.id_token.split('.')[1], 'base64url').toString('utf8'));
 assert.equal(idClaims.aud, clientId);
 assert.equal(idClaims.nonce, nonce);
+assert.equal(idClaims.preferred_username, expectedDiamondId);
 assert.equal(idClaims['https://diamondbot.pages.dev/claims/diamond_id'], expectedDiamondId);
 
 const userInfoResponse = await fetch(`${base}${authPath}/oauth2/userinfo`, {
@@ -126,6 +127,7 @@ const userInfoResponse = await fetch(`${base}${authPath}/oauth2/userinfo`, {
 assert.equal(userInfoResponse.status, 200, 'UserInfo must accept the issued access token');
 const userInfo = await userInfoResponse.json();
 assert.ok(userInfo.sub);
+assert.equal(userInfo.preferred_username, expectedDiamondId);
 assert.equal(userInfo['https://diamondbot.pages.dev/claims/diamond_id'], expectedDiamondId);
 assert.ok(!('email' in userInfo), 'Recovery email must remain private unless separately and explicitly requested');
 
