@@ -114,6 +114,36 @@ jobs:
           test "$signedin_code" = "200" || { cat /tmp/signedin.json; exit 1; }
           jq -e '.user.email' /tmp/signedin.json
 
+          # Verify first-party DIAMOND ID: a username is the login identifier,
+          # while the recovery email remains a separate, arbitrary-domain address.
+          diamond_email="diamond-id-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}@example.com"
+          diamond_username="diamond-${GITHUB_RUN_ID}"
+          diamond_jar="/tmp/diamond-id-cookies.txt"
+          diamond_signup_code=$(curl --silent --show-error --output /tmp/diamond-id-signup.json --write-out '%{http_code}' \
+            --cookie-jar "$diamond_jar" --cookie "$diamond_jar" \
+            -H 'content-type: application/json' -H 'origin: http://localhost:5173' -H 'referer: http://localhost:5173/' \
+            -X POST "$base/api/auth/sign-up/email" \
+            --data "$(jq -n --arg name 'DIAMOND ID CI' --arg email "$diamond_email" --arg password "$password" --arg username "$diamond_username" '{name:$name,email:$email,password:$password,username:$username,displayUsername:$username}')")
+          test "$diamond_signup_code" = "200" || { cat /tmp/diamond-id-signup.json; exit 1; }
+          jq -e --arg username "$diamond_username" '.user.username == $username and .user.email' /tmp/diamond-id-signup.json
+
+          diamond_signout_code=$(curl --silent --show-error --output /tmp/diamond-id-signout.json --write-out '%{http_code}' \
+            --cookie "$diamond_jar" --cookie-jar "$diamond_jar" \
+            -H 'origin: http://localhost:5173' -H 'referer: http://localhost:5173/' \
+            -X POST "$base/api/auth/sign-out")
+          test "$diamond_signout_code" = "200" || { cat /tmp/diamond-id-signout.json; exit 1; }
+
+          diamond_signin_code=$(curl --silent --show-error --output /tmp/diamond-id-signin.json --write-out '%{http_code}' \
+            --cookie "$diamond_jar" --cookie-jar "$diamond_jar" \
+            -H 'content-type: application/json' -H 'origin: http://localhost:5173' -H 'referer: http://localhost:5173/' \
+            -X POST "$base/api/auth/sign-in/username" \
+            --data "$(jq -n --arg username "$diamond_username" --arg password "$password" '{username:$username,password:$password}')")
+          test "$diamond_signin_code" = "200" || { cat /tmp/diamond-id-signin.json; exit 1; }
+          diamond_me_code=$(curl --silent --show-error --output /tmp/diamond-id-me.json --write-out '%{http_code}' \
+            --cookie "$diamond_jar" "$base/api/me")
+          test "$diamond_me_code" = "200" || { cat /tmp/diamond-id-me.json; exit 1; }
+          jq -e --arg email "$diamond_email" '.user.email == $email' /tmp/diamond-id-me.json
+
           community_code=$(curl --silent --show-error --output /tmp/community.json --write-out '%{http_code}' \
             --cookie "$jar" \
             -H 'content-type: application/json' \
