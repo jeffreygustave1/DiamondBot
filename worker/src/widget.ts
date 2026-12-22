@@ -1,7 +1,7 @@
 type Site = { id: string; name: string; origin: string; welcome_message: string; theme_color: string };
 type WidgetEnv = {
   DB: D1Database;
-  AI?: { run(model: string, input: { messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>; max_tokens: number; temperature: number }): Promise<unknown> };
+  ASSISTANT?: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
 };
 
 function json(data: unknown, status = 200, headers?: HeadersInit): Response {
@@ -112,18 +112,19 @@ export async function handleWidgetRoutes(request: Request, env: WidgetEnv): Prom
 
   let assistantReply = 'I’m sorry, I can’t generate a reply right now. Your message has been saved, and the website owner can still read it.';
   let assistantMode: 'ai' | 'unavailable' | 'daily_limit' = 'unavailable';
-  if (env.AI) {
+  if (env.ASSISTANT) {
     const history = await db.prepare(
       'SELECT role, body FROM bot_widget_messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 8',
     ).bind(conversationId).all<{ role: string; body: string }>();
-    const messages = [
-      { role: 'system' as const, content: `You are Diamond Bot, a helpful website support assistant for "${site.name}". Answer clearly and politely. You represent this website, not Diamond Bot itself. If the visitor asks about prices, policies, products, availability, or other facts not present in the conversation, say you do not have that information and invite them to contact the website owner. Never invent policies, prices, promises, or contact details. Keep replies concise and safe.` },
-      ...history.results.reverse().map((item) => ({
+    const conversationHistory = history.results.reverse()
+      .filter((item) => item.body !== message || item.role !== 'visitor')
+      .slice(-8)
+      .map((item) => ({
         role: (item.role === 'assistant' || item.role === 'owner' ? 'assistant' : 'user') as 'assistant' | 'user',
         content: item.body.slice(0, 1500),
-      })),
-    ];
-    const inputTokensEstimate = Math.ceil(messages.reduce((sum, item) => sum + item.content.length, 0) / 4) + 100;
+      }));
+    const systemContext = `You are Diamond Bot, a helpful website support assistant for "${site.name}". Answer clearly and politely. You represent this website, not Diamond Bot itself. If the visitor asks about prices, policies, products, availability, or other facts not present in the conversation, say you do not have that information and invite them to contact the website owner. Never invent policies, prices, promises, or contact details. Keep replies concise and safe.`;
+    const inputTokensEstimate = Math.ceil(([...conversationHistory.map((item) => item.content), message, systemContext].join("\n").length) / 4) + 100;
     const reserveNeurons = Math.ceil(inputTokensEstimate * 4.625 / 1000 + 200 * 30.475 / 1000);
     const budget = await db.prepare(
       "INSERT INTO bot_widget_ai_usage (usage_date, reserved_neurons) VALUES (?, ?) ON CONFLICT(usage_date) DO UPDATE SET reserved_neurons = reserved_neurons + excluded.reserved_neurons WHERE reserved_neurons + excluded.reserved_neurons <= 9000 RETURNING reserved_neurons",
@@ -133,9 +134,14 @@ export async function handleWidgetRoutes(request: Request, env: WidgetEnv): Prom
       assistantMode = 'daily_limit';
     } else {
       try {
-        const raw = await env.AI.run('@cf/meta/llama-3.2-3b-instruct', { messages, max_tokens: 200, temperature: 0.35 }) as { response?: unknown };
-        const generated = typeof raw?.response === 'string' ? raw.response.trim() : '';
-        if (generated) { assistantReply = generated.slice(0, 2000); assistantMode = 'ai'; }
+        const upstream = await env.ASSISTANT.fetch('https://diamond-core-internal/ask', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ message, mode: 'auto', history: conversationHistory, systemContext }),
+        });
+        const raw = await upstream.json() as { answer?: unknown; error?: unknown };
+        const generated = typeof raw?.answer === 'string' ? raw.answer.trim() : '';
+        if (upstream.ok && generated) { assistantReply = generated.slice(0, 2000); assistantMode = 'ai'; }
       } catch {
         assistantReply = 'I’m having trouble generating a reply right now. Your message has been saved, and the website owner can still read it.';
       }

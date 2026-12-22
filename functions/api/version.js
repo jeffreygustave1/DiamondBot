@@ -1,6 +1,6 @@
-const RELEASE = "2026.12.21.2";
+const RELEASE = "2026.12.21.3";
 const SITE = "DiamondBot";
-const INTEGRATION = "not-installed";
+const INTEGRATION = "shared-engine";
 
 export async function onRequestGet() {
   return Response.json({
