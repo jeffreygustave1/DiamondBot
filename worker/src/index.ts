@@ -1,5 +1,6 @@
 import { betterAuth } from 'better-auth';
-import { username } from 'better-auth/plugins';
+import { username, jwt } from 'better-auth/plugins';
+import { oauthProvider, verifyOAuthQueryParams } from '@better-auth/oauth-provider';
 import { handleSiteRoutes } from './sites';
 import { handleWidgetRoutes } from './widget';
 import { handleLoungeRoutes } from './lounge';
@@ -40,7 +41,31 @@ function createAuth(env: Env) {
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.APP_ORIGIN,
     trustedOrigins: [env.APP_ORIGIN],
-    plugins: [username({ minUsernameLength: 3, maxUsernameLength: 32, usernameValidator: (value) => /^[A-Za-z0-9._-]+$/.test(value) })],
+    disabledPaths: ['/token'],
+    plugins: [
+      username({ minUsernameLength: 3, maxUsernameLength: 32, usernameValidator: (value) => /^[A-Za-z0-9._-]+$/.test(value) }),
+      jwt({ disableSettingJwtHeader: true }),
+      oauthProvider({
+        loginPage: '/sign-in',
+        consentPage: '/consent',
+        scopes: ['openid', 'profile'],
+        requireOpenId: true,
+        allowDynamicClientRegistration: false,
+        codeExpiresIn: 300,
+        accessTokenExpiresIn: 600,
+        advertisedMetadata: {
+          scopes_supported: ['openid', 'profile'],
+          claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'sid', 'scope', 'azp', 'name', 'picture', 'given_name', 'family_name', 'https://diamondbot.pages.dev/claims/diamond_id'],
+          token_endpoint_auth_methods_supported: ['none'],
+        },
+        customIdTokenClaims: ({ user }) => ({
+          'https://diamondbot.pages.dev/claims/diamond_id': user.username || undefined,
+        }),
+        customUserInfoClaims: ({ user, scopes }) => scopes.includes('profile')
+          ? { 'https://diamondbot.pages.dev/claims/diamond_id': user.username || undefined }
+          : {},
+      }),
+    ],
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 12,
@@ -100,6 +125,34 @@ export default {
     if (loungeResponse) return loungeResponse;
 
     const auth = createAuth(env);
+    if (url.pathname === '/api/identity/consent-info' && request.method === 'GET') {
+      const params = url.searchParams;
+      const signedKeys = new Set(['sig', 'ba_param', ...params.getAll('ba_param')]);
+      const signedQuery = new URLSearchParams([...params].filter(([key]) => signedKeys.has(key))).toString();
+      const { secret } = await auth.$context;
+      if (!await verifyOAuthQueryParams(signedQuery, secret)) {
+        return Response.json({ error: 'INVALID_OAUTH_REQUEST' }, { status: 400, headers: { 'cache-control': 'no-store' } });
+      }
+      const session = await auth.api.getSession({ headers: request.headers });
+      if (!session) return Response.json({ error: 'UNAUTHORIZED' }, { status: 401, headers: { 'cache-control': 'no-store' } });
+      const clientId = params.get('client_id');
+      const redirectUri = params.get('redirect_uri');
+      if (!clientId || !redirectUri) return Response.json({ error: 'INVALID_OAUTH_REQUEST' }, { status: 400 });
+      let client;
+      try {
+        client = await auth.api.getOAuthClientPublic({ query: { client_id: clientId }, headers: request.headers });
+      } catch {
+        return Response.json({ error: 'UNKNOWN_OAUTH_CLIENT' }, { status: 404, headers: { 'cache-control': 'no-store' } });
+      }
+      let destination = redirectUri;
+      try { destination = new URL(redirectUri).host || redirectUri; } catch { /* native app URI: show the full registered URI */ }
+      return Response.json({
+        clientName: client.name || 'Connected application',
+        clientWebsite: client.uri || null,
+        destination,
+        scopes: (params.get('scope') || '').split(/\\s+/).filter(Boolean),
+      }, { headers: { 'cache-control': 'no-store' } });
+    }
     const siteResponse = await handleSiteRoutes(request, env.DB, async () => {
       const session = await auth.api.getSession({ headers: request.headers });
       return session?.user.id ?? null;
