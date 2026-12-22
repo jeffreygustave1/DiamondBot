@@ -16,7 +16,8 @@
     "@vitejs/plugin-react": "^4.3.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "better-auth": "^1.6.0"
+    "better-auth": "^1.7.31",
+    "@better-auth/oauth-provider": "^1.7.31"
   },
   "devDependencies": {
     "@types/react": "^18.3.18",
