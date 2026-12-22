@@ -8,6 +8,7 @@ export function AuthDialog({ onClose }: Props) {
   const [method, setMethod] = useState<Method>('choose');
   const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-up');
   const [name, setName] = useState('');
+  const [diamondId, setDiamondId] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -23,9 +24,23 @@ export function AuthDialog({ onClose }: Props) {
     setError('');
     setBusy(true);
     try {
-      const result = mode === 'sign-up'
-        ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password })
-        : await authClient.signIn.email({ email: email.trim(), password });
+      const result = method === 'diamond'
+        ? mode === 'sign-up'
+          ? await authClient.signUp.username({
+              username: diamondId.trim(),
+              displayUsername: diamondId.trim(),
+              name: name.trim(),
+              email: email.trim(),
+              password,
+            })
+          : await authClient.signIn.username({
+              username: diamondId.trim(),
+              password,
+            })
+        : mode === 'sign-up'
+          ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password })
+          : await authClient.signIn.email({ email: email.trim(), password });
+
       if (result.error) {
         setError(result.error.message || 'We could not complete that request.');
         return;
@@ -49,19 +64,24 @@ export function AuthDialog({ onClose }: Props) {
           <>
             <p>One identity for the Diamond ecosystem.</p>
             <div className="auth-provider-list">
-              <button type="button" className="auth-provider" disabled aria-disabled="true"><span className="auth-provider-icon google-mark">G</span><span>Continue with Google</span><small>Setup required</small></button>
-              <button type="button" className="auth-provider" disabled aria-disabled="true"><span className="auth-provider-icon apple-mark">●</span><span>Continue with Apple</span><small>Setup required</small></button>
+              <button type="button" className="auth-provider" disabled aria-disabled="true"><span className="auth-provider-icon google-mark">G</span><span>Continue with Google</span><small>Provider setup required</small></button>
+              <button type="button" className="auth-provider" disabled aria-disabled="true"><span className="auth-provider-icon apple-mark">●</span><span>Continue with Apple</span><small>Apple Developer setup required</small></button>
               <button type="button" className="auth-provider" onClick={() => changeMethod('email')}><span className="auth-provider-icon">✉</span><span>Continue with email</span><span className="auth-provider-arrow">→</span></button>
               <button type="button" className="auth-provider auth-provider-diamond" onClick={() => changeMethod('diamond')}><span className="auth-provider-icon">◇</span><span>Continue with DIAMOND</span><span className="auth-provider-arrow">→</span></button>
             </div>
-            <small className="auth-footnote">Google and Apple sign-in will become available after their provider credentials are configured. DIAMOND ID and email/password are available through this account service.</small>
+            <small className="auth-footnote">Your DIAMOND ID is a unique username, not an email address. Choose any recovery email; it does not need to end in @diamond.com.</small>
           </>
         ) : (
           <>
-            <p>{method === 'diamond' ? 'Use your DIAMOND account email. It can use any domain, not just @diamond.com.' : 'Use any valid email address. It does not need to be Gmail or iCloud.'}</p>
+            <p>{method === 'diamond' ? 'Your DIAMOND ID is your own username. Your recovery email can use any domain.' : 'Use any valid email address. It does not need to be Gmail or iCloud.'}</p>
             <form onSubmit={submit}>
               {mode === 'sign-up' && <label>Your name<input autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} placeholder="Your display name" /></label>}
-              <label>{method === 'diamond' ? 'DIAMOND account email' : 'Email address'}<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder={method === 'diamond' ? 'example@diamond.com or any email' : 'you@example.com'} /></label>
+              {method === 'diamond' ? (
+                <label>DIAMOND ID<input autoComplete="username" value={diamondId} onChange={(e) => setDiamondId(e.target.value)} required minLength={3} maxLength={32} pattern="[A-Za-z0-9._-]+" title="Use 3–32 letters, numbers, dots, underscores, or hyphens." placeholder="Choose your Diamond ID" /></label>
+              ) : null}
+              {(method === 'email' || mode === 'sign-up') && (
+                <label>{method === 'diamond' ? 'Recovery email' : 'Email address'}<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder={method === 'diamond' ? 'you@example.com' : 'you@example.com'} /></label>
+              )}
               <label>Password<input type="password" autoComplete={mode === 'sign-up' ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} required minLength={12} maxLength={128} placeholder="At least 12 characters" /></label>
               {error && <div className="auth-error" role="alert">{error}</div>}
               <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'sign-up' ? 'Create account' : 'Sign in'} <span>→</span></button>
