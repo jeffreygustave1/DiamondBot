@@ -24,7 +24,7 @@ jobs:
         run: python -m pip install --disable-pip-version-check Pillow
       - name: Generate animated colorway
         env:
-          DIAMOND_COLORWAY: "pink"
+          DIAMOND_COLORWAY: "blue"
           DIAMOND_OUTPUT: "public/diamondbot-animated.gif"
         run: python scripts/build_diamond_gif.py
       - name: Generate cropped tab favicon
