@@ -49,7 +49,7 @@ export function AuthDialog({ onClose }: Props) {
             displayUsername: diamondId.trim(),
           })
         : mode === 'sign-up'
-          ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password })
+          ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password, username: diamondId.trim(), displayUsername: diamondId.trim() })
           : await authClient.signIn.email({ email: email.trim(), password });
 
       if (result.error) {
