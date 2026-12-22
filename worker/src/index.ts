@@ -1,4 +1,5 @@
 import { betterAuth } from 'better-auth';
+import { username } from 'better-auth/plugins';
 import { handleSiteRoutes } from './sites';
 import { handleWidgetRoutes } from './widget';
 import { handleLoungeRoutes } from './lounge';
@@ -39,6 +40,7 @@ function createAuth(env: Env) {
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.APP_ORIGIN,
     trustedOrigins: [env.APP_ORIGIN],
+    plugins: [username()],
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 12,
