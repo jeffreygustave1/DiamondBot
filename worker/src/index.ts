@@ -55,14 +55,15 @@ function createAuth(env: Env) {
         accessTokenExpiresIn: 600,
         advertisedMetadata: {
           scopes_supported: ['openid', 'profile'],
-          claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'sid', 'scope', 'azp', 'name', 'picture', 'given_name', 'family_name', 'https://diamondbot.pages.dev/claims/diamond_id'],
+          claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'sid', 'scope', 'azp', 'name', 'picture', 'given_name', 'family_name', 'preferred_username', 'https://diamondbot.pages.dev/claims/diamond_id'],
           token_endpoint_auth_methods_supported: ['none'],
         },
         customIdTokenClaims: ({ user }) => ({
+          preferred_username: user.username || undefined,
           'https://diamondbot.pages.dev/claims/diamond_id': user.username || undefined,
         }),
         customUserInfoClaims: ({ user, scopes }) => scopes.includes('profile')
-          ? { 'https://diamondbot.pages.dev/claims/diamond_id': user.username || undefined }
+          ? { preferred_username: user.username || undefined, 'https://diamondbot.pages.dev/claims/diamond_id': user.username || undefined }
           : {},
       }),
     ],
