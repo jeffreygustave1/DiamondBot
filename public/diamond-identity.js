@@ -68,7 +68,7 @@
     const challenge = base64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
     const state = randomValue(24);
     const nonce = randomValue(24);
-    sessionStorage.setItem(pendingKey, JSON.stringify({ verifier, challenge, state, nonce, redirectUri, createdAt: Date.now() }));
+    sessionStorage.setItem(pendingKey, JSON.stringify({ verifier, challenge, state, nonce, redirectUri, returnUrl: location.href, createdAt: Date.now() }));
     const url = new URL(`${issuer}/oauth2/authorize`);
     url.search = new URLSearchParams({
       response_type: 'code',
@@ -203,11 +203,16 @@
     accessTokenMemory = tokens.access_token;
     sessionStorage.setItem(identityKey, JSON.stringify(identity));
     sessionStorage.removeItem(pendingKey);
-    url.searchParams.delete(callbackMarker);
-    url.searchParams.delete('code');
-    url.searchParams.delete('state');
-    url.searchParams.delete('iss');
-    history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+    const returnUrl = new URL(pending.returnUrl || location.origin + '/', location.origin);
+    if (returnUrl.origin === location.origin) {
+      history.replaceState(history.state, '', returnUrl.pathname + returnUrl.search + returnUrl.hash);
+    } else {
+      url.searchParams.delete(callbackMarker);
+      url.searchParams.delete('code');
+      url.searchParams.delete('state');
+      url.searchParams.delete('iss');
+      history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+    }
     updateButton();
     setStatus(`Connected as @${diamondId}`);
     window.dispatchEvent(new CustomEvent('diamond:authenticated', { detail: { ...identity, firebaseCustomToken } }));
