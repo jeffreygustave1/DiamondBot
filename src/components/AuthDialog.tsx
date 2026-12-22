@@ -84,14 +84,14 @@ export function AuthDialog({ onClose }: Props) {
           </>
         ) : (
           <>
-            <p>{method === 'diamond' ? 'Your DIAMOND ID is your own username. Your recovery email can use any domain.' : 'Use any valid email address. It does not need to be Gmail or iCloud.'}</p>
+            <p>{method === 'diamond' ? 'Your DIAMOND ID is your own username. Your recovery email can use any domain.' : mode === 'sign-up' ? 'Choose your DIAMOND ID and add any valid recovery email. Your ID is not an email address.' : 'Sign in with your recovery email. It does not need to be Gmail or iCloud.'}</p>
             <form onSubmit={submit}>
               {mode === 'sign-up' && <label>Your name<input autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} placeholder="Your display name" /></label>}
               {(method === 'diamond' || mode === 'sign-up') ? (
                 <label>DIAMOND ID<input autoComplete="username" value={diamondId} onChange={(e) => setDiamondId(e.target.value)} required minLength={3} maxLength={32} pattern="[A-Za-z0-9._-]+" title="Use 3–32 letters, numbers, dots, underscores, or hyphens." placeholder="Choose your Diamond ID" /></label>
               ) : null}
               {(method === 'email' || mode === 'sign-up') && (
-                <label>{method === 'diamond' ? 'Recovery email' : 'Email address'}<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder={method === 'diamond' ? 'you@example.com' : 'you@example.com'} /></label>
+                <label>{mode === 'sign-up' ? 'Recovery email' : 'Email address'}<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder={method === 'diamond' ? 'you@example.com' : 'you@example.com'} /></label>
               )}
               <label>Password<input type="password" autoComplete={mode === 'sign-up' ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} required minLength={12} maxLength={128} placeholder="At least 12 characters" /></label>
               {error && <div className="auth-error" role="alert">{error}</div>}
