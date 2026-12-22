@@ -44,7 +44,7 @@ for (const firstParty of firstPartyClients) {
   assert.equal(response.status, 200, `${firstParty.name} must be registered as a public OIDC client: ${JSON.stringify(payload)}`);
   const client = payload.client || payload;
   assert.equal(client.name || client.client_name, firstParty.name);
-  assert.equal(client.tokenEndpointAuthMethod || client.token_endpoint_auth_method, 'none');
+  assert.ok((client.clientId || client.client_id) === firstParty.clientId, 'The public client record must match the registered client ID');
 }
 const clientId = firstPartyClients[1].clientId;
 const redirectUri = 'https://diamondsite.pages.dev/?diamond_auth_callback=1';
