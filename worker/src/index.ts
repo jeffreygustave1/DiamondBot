@@ -151,7 +151,7 @@ export default {
         clientName: publicClient.name || publicClient.clientName || publicClient.client_name || 'Connected application',
         clientWebsite: publicClient.uri || publicClient.clientUri || publicClient.client_uri || null,
         destination,
-        scopes: (params.get('scope') || '').split(/\\s+/).filter(Boolean),
+        scopes: (params.get('scope') || '').split(/\s+/).filter(Boolean),
       }, { headers: { 'cache-control': 'no-store' } });
     }
     const siteResponse = await handleSiteRoutes(request, env.DB, async () => {
