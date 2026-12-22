@@ -1,14 +1,14 @@
 {
   "id": "/",
-  "name": "Diamond Bot",
-  "short_name": "Diamond Bot",
-  "description": "Diamond Bot community platform",
+  "name": "DiamondBot",
+  "short_name": "DiamondBot",
+  "description": "DiamondBot AI assistant",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#f7faff",
   "theme_color": "#f7faff",
   "icons": [
-    {"src": "/diamondbot-home-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+    {"src": "/diamondbot-home-icon.svg?v=brand-label-20261222", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
   ]
 }
