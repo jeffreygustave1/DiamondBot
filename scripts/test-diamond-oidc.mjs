@@ -47,7 +47,7 @@ for (const firstParty of firstPartyClients) {
   assert.equal(client.tokenEndpointAuthMethod || client.token_endpoint_auth_method, 'none');
 }
 const clientId = firstPartyClients[1].clientId;
-const redirectUri = 'https://diamondsite.pages.dev/auth/diamond/callback';
+const redirectUri = 'https://diamondsite.pages.dev/?diamond_auth_callback=1';
 
 const verifier = randomBytes(32).toString('base64url');
 const challenge = createHash('sha256').update(verifier).digest('base64url');
@@ -94,7 +94,8 @@ assert.equal(consentResponse.status, 200, `Consent failed: ${JSON.stringify(cons
 assert.ok(consentBody.url, 'Consent must return the next authorization URL');
 const callback = new URL(consentBody.url, base);
 assert.equal(callback.origin, 'https://diamondsite.pages.dev');
-assert.equal(callback.pathname, '/auth/diamond/callback');
+assert.equal(callback.pathname, '/');
+assert.equal(callback.searchParams.get('diamond_auth_callback'), '1');
 assert.equal(callback.searchParams.get('state'), state, 'OAuth state must round-trip');
 const code = callback.searchParams.get('code');
 assert.ok(code, 'Authorization code must be returned');
