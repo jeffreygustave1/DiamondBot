@@ -1,5 +1,5 @@
 const FAVICON_GIF_URL =
-  '/diamondbot-tab.gif?v=tab-fill-20261222';
+  '/diamondbot-tab.gif?v=full-fit-20261222b';
 
 type GifFrame = {
   patch: Uint8ClampedArray;
