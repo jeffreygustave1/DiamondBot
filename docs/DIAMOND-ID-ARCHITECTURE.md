@@ -4,7 +4,7 @@
 
 DIAMOND ID is a first-class account identifier, not an email alias.
 
-- A member chooses a unique DIAMOND ID (username) and password.
+- A member chooses a unique DIAMOND ID (username) and password. The server rejects new account creation if the DIAMOND ID is missing or invalid, including email-based sign-up.
 - The ID is a username, not an email address. It has no @diamond.com requirement.
 - A recovery email is stored separately by the identity service.
 - The recovery email is not shared with relying-party apps by default.
