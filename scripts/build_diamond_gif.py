@@ -8,7 +8,7 @@ import os
 SOURCE = "https://raw.githubusercontent.com/jeffreygustave1/diamondlounge/main/diamond.gif"
 COLORWAY = os.environ["DIAMOND_COLORWAY"]
 OUTPUT = os.environ["DIAMOND_OUTPUT"]
-TARGET_HUES = {"pink": 0.94, "dark-brown": 0.075, "green": 0.34, "rose-gold": 0.055, "blue": 0.60}
+TARGET_HUES = {"pink": 0.94, "dark-brown": 0.075, "green": 0.34, "rose-gold": 0.985, "blue": 0.60}
 if COLORWAY not in TARGET_HUES:
     raise SystemExit(f"Unsupported colorway: {COLORWAY}")
 
@@ -29,7 +29,7 @@ for frame in ImageSequence.Iterator(original):
                 continue
             h, s, v = __import__("colorsys").rgb_to_hsv(r / 255, g / 255, b / 255)
             # Recolor only the original cool-blue crystal/glow range; retain white highlights.
-            if 0.48 <= h <= 0.76 and s >= 0.10:
+            if v >= 0.18 and (s >= 0.025 or COLORWAY in ("blue", "rose-gold")):
                 if COLORWAY == "dark-brown":
                     s = min(1.0, max(0.42, s * 0.90))
                     v *= 0.58
