@@ -24,19 +24,30 @@ export function AuthDialog({ onClose }: Props) {
     setError('');
     setBusy(true);
     try {
+      if (method === 'diamond' && mode === 'sign-in') {
+        const response = await fetch('/api/auth/sign-in/username', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ username: diamondId.trim(), password }),
+        });
+        const payload = await response.json().catch(() => ({})) as { message?: string; error?: string };
+        if (!response.ok) {
+          setError(payload.message || payload.error || 'We could not sign in with that DIAMOND ID.');
+          return;
+        }
+        onClose();
+        return;
+      }
+
       const result = method === 'diamond'
-        ? mode === 'sign-up'
-          ? await authClient.signUp.username({
-              username: diamondId.trim(),
-              displayUsername: diamondId.trim(),
-              name: name.trim(),
-              email: email.trim(),
-              password,
-            })
-          : await authClient.signIn.username({
-              username: diamondId.trim(),
-              password,
-            })
+        ? await authClient.signUp.email({
+            name: name.trim(),
+            email: email.trim(),
+            password,
+            username: diamondId.trim(),
+            displayUsername: diamondId.trim(),
+          })
         : mode === 'sign-up'
           ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password })
           : await authClient.signIn.email({ email: email.trim(), password });
