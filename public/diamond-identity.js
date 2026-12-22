@@ -215,7 +215,9 @@
     }
     updateButton();
     setStatus(`Connected as @${diamondId}`);
-    window.dispatchEvent(new CustomEvent('diamond:authenticated', { detail: { ...identity, firebaseCustomToken } }));
+    const authEventDetail = { ...identity, firebaseCustomToken };
+    window.__diamondIdentityLastAuthEvent = authEventDetail;
+    window.dispatchEvent(new CustomEvent('diamond:authenticated', { detail: authEventDetail }));
   }
 
   function signOut() {
