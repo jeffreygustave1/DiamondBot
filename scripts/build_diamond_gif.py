@@ -45,6 +45,11 @@ for frame in ImageSequence.Iterator(original):
 if not frames:
     raise SystemExit("Source GIF contained no frames")
 
+share_output = os.environ.get("DIAMOND_SHARE_OUTPUT")
+if share_output:
+    os.makedirs(os.path.dirname(share_output) or ".", exist_ok=True)
+    frames[0].convert("RGB").save(share_output, format="PNG")
+
 os.makedirs(os.path.dirname(OUTPUT) or ".", exist_ok=True)
 frames[0].save(
     OUTPUT, format="GIF", save_all=True, append_images=frames[1:],
