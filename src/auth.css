@@ -23,3 +23,5 @@
 .auth-provider-arrow{color:#9a753a}
 .auth-provider-diamond{border-color:#cdbb91;background:linear-gradient(110deg,#fff,#fcfaf5)}
 .auth-provider-diamond .auth-provider-icon{background:#f5efe2;color:#9a753a}
+
+.auth-provider-diamond .auth-provider-icon{padding:0;background:transparent;overflow:visible}.auth-provider-diamond .auth-provider-icon img{display:block;width:34px;height:34px;object-fit:contain}
