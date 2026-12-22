@@ -158,6 +158,18 @@
     const tokens = await tokenResponse.json();
     if (!tokenResponse.ok || !tokens.access_token || !tokens.id_token) throw new Error(tokens.error_description || 'DIAMOND could not complete the sign-in.');
     const idClaims = await verifyIdToken(tokens.id_token, pending.nonce);
+    const sessionEndpoint = script.dataset.sessionEndpoint || '';
+    if (sessionEndpoint) {
+      const sessionResponse = await fetch(sessionEndpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ accessToken: tokens.access_token }),
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      const sessionResult = await sessionResponse.json();
+      if (!sessionResponse.ok) throw new Error(sessionResult.error || 'The app could not create your DIAMOND session.');
+    }
     const userInfoResponse = await fetch(`${issuer}/oauth2/userinfo`, {
       headers: { authorization: `Bearer ${tokens.access_token}` },
       cache: 'no-store',
