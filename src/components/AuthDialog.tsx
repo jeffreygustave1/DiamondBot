@@ -87,7 +87,7 @@ export function AuthDialog({ onClose }: Props) {
             <p>{method === 'diamond' ? 'Your DIAMOND ID is your own username. Your recovery email can use any domain.' : 'Use any valid email address. It does not need to be Gmail or iCloud.'}</p>
             <form onSubmit={submit}>
               {mode === 'sign-up' && <label>Your name<input autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} placeholder="Your display name" /></label>}
-              {method === 'diamond' ? (
+              {(method === 'diamond' || mode === 'sign-up') ? (
                 <label>DIAMOND ID<input autoComplete="username" value={diamondId} onChange={(e) => setDiamondId(e.target.value)} required minLength={3} maxLength={32} pattern="[A-Za-z0-9._-]+" title="Use 3–32 letters, numbers, dots, underscores, or hyphens." placeholder="Choose your Diamond ID" /></label>
               ) : null}
               {(method === 'email' || mode === 'sign-up') && (
