@@ -1,5 +1,5 @@
 const FAVICON_GIF_URL =
-  'https://diamond-bot.pages.dev/diamond.gif';
+  '/diamondbot-tab.gif?v=tab-fill-20261222';
 
 type GifFrame = {
   patch: Uint8ClampedArray;
