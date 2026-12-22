@@ -8,7 +8,7 @@ import os
 SOURCE = "https://raw.githubusercontent.com/jeffreygustave1/diamondlounge/main/diamond.gif"
 COLORWAY = os.environ["DIAMOND_COLORWAY"]
 OUTPUT = os.environ["DIAMOND_OUTPUT"]
-TARGET_HUES = {"pink": 0.94, "dark-brown": 0.075, "green": 0.34}
+TARGET_HUES = {"pink": 0.94, "dark-brown": 0.075, "green": 0.34, "rose-gold": 0.055, "blue": 0.60}
 if COLORWAY not in TARGET_HUES:
     raise SystemExit(f"Unsupported colorway: {COLORWAY}")
 
