@@ -161,7 +161,35 @@ export default {
     });
     if (siteResponse) return siteResponse;
     if (url.pathname.startsWith('/api/auth/')) {
-      return auth.handler(request);
+      const origin = request.headers.get('Origin') ?? '';
+      const allowedOrigins = new Set([
+        env.APP_ORIGIN,
+        'https://diamondchat.pages.dev',
+        'https://diamondsite.pages.dev',
+        'https://diamond-lounge.pages.dev',
+        'https://diamondlux.pages.dev',
+      ]);
+      if (request.method === 'OPTIONS') {
+        if (!allowedOrigins.has(origin)) return new Response(null, { status: 403 });
+        return new Response(null, {
+          status: 204,
+          headers: {
+            'access-control-allow-origin': origin,
+            'access-control-allow-methods': 'GET, POST, OPTIONS',
+            'access-control-allow-headers': 'Authorization, Content-Type',
+            'access-control-max-age': '86400',
+            'vary': 'Origin',
+          },
+        });
+      }
+      const response = await auth.handler(request);
+      if (!allowedOrigins.has(origin)) return response;
+      const headers = new Headers(response.headers);
+      headers.set('access-control-allow-origin', origin);
+      headers.set('access-control-allow-methods', 'GET, POST, OPTIONS');
+      headers.set('access-control-allow-headers', 'Authorization, Content-Type');
+      headers.append('vary', 'Origin');
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
     }
 
     const musicTracksPath = url.pathname === '/api/music/tracks';
