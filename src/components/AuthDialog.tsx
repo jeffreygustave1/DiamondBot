@@ -8,7 +8,6 @@ export function AuthDialog({ onClose }: Props) {
   const [method, setMethod] = useState<Method>('choose');
   const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-up');
   const [name, setName] = useState('');
-  const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -24,13 +23,9 @@ export function AuthDialog({ onClose }: Props) {
     setError('');
     setBusy(true);
     try {
-      const result = method === 'diamond'
-        ? mode === 'sign-up'
-          ? await authClient.signUp.email({ name: name.trim(), username: username.trim().toLowerCase(), email: email.trim(), password })
-          : await authClient.signIn.username({ username: username.trim().toLowerCase(), password })
-        : mode === 'sign-up'
-          ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password })
-          : await authClient.signIn.email({ email: email.trim(), password });
+      const result = mode === 'sign-up'
+        ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password })
+        : await authClient.signIn.email({ email: email.trim(), password });
       if (result.error) {
         setError(result.error.message || 'We could not complete that request.');
         return;
@@ -63,17 +58,10 @@ export function AuthDialog({ onClose }: Props) {
           </>
         ) : (
           <>
-            <p>{method === 'diamond' ? 'Your own Diamond ID. It does not need to end in @diamond.com.' : 'Use any valid email address. It does not need to be Gmail or iCloud.'}</p>
+            <p>{method === 'diamond' ? 'Use your DIAMOND account email. It can use any domain, not just @diamond.com.' : 'Use any valid email address. It does not need to be Gmail or iCloud.'}</p>
             <form onSubmit={submit}>
               {mode === 'sign-up' && <label>Your name<input autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} placeholder="Your display name" /></label>}
-              {method === 'diamond' ? (
-                <>
-                  <label>DIAMOND ID<input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required minLength={3} maxLength={32} pattern="[A-Za-z0-9._-]+" title="Use 3–32 letters, numbers, dots, underscores, or hyphens." placeholder="Choose your Diamond ID" /></label>
-                  {mode === 'sign-up' && <label>Recovery email<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder="example@gmail.com or any email" /></label>}
-                </>
-              ) : (
-                <label>Email address<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder="you@example.com" /></label>
-              )}
+              <label>{method === 'diamond' ? 'DIAMOND account email' : 'Email address'}<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder={method === 'diamond' ? 'example@diamond.com or any email' : 'you@example.com'} /></label>
               <label>Password<input type="password" autoComplete={mode === 'sign-up' ? 'new-password' : 'current-password'} value={password} onChange={(e) => setPassword(e.target.value)} required minLength={12} maxLength={128} placeholder="At least 12 characters" /></label>
               {error && <div className="auth-error" role="alert">{error}</div>}
               <button className="primary-button auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'sign-up' ? 'Create account' : 'Sign in'} <span>→</span></button>
