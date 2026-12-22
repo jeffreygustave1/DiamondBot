@@ -38,7 +38,7 @@ INSERT OR IGNORE INTO oauthClient (
   'diamondlounge-first-party', '2zX1FarFbtg1dn5mgru4acm0cFGOSXvn', 0, 0, 1, 'public',
   '["openid","profile"]', NULL, datetime('now'), datetime('now'),
   'Diamond Lounge', 'https://diamond-lounge.pages.dev', 'https://diamondbot.pages.dev/diamond.gif',
-  '["https://diamond-lounge.pages.dev/?diamond_auth_callback=1"]',
+  '["https://diamond-lounge.pages.dev/login.html?diamond_auth_callback=1"]',
   '["https://diamond-lounge.pages.dev/?diamond_auth_logout=1"]',
   'none', 'web', '["authorization_code"]', '["code"]', 1, 0, 'diamond-first-party'
 );
