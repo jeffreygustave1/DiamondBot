@@ -67,7 +67,7 @@ export function AuthDialog({ onClose }: Props) {
               <button type="button" className="auth-provider" disabled aria-disabled="true"><span className="auth-provider-icon google-mark">G</span><span>Continue with Google</span><small>Provider setup required</small></button>
               <button type="button" className="auth-provider" disabled aria-disabled="true"><span className="auth-provider-icon apple-mark">●</span><span>Continue with Apple</span><small>Apple Developer setup required</small></button>
               <button type="button" className="auth-provider" onClick={() => changeMethod('email')}><span className="auth-provider-icon">✉</span><span>Continue with email</span><span className="auth-provider-arrow">→</span></button>
-              <button type="button" className="auth-provider auth-provider-diamond" onClick={() => changeMethod('diamond')}><span className="auth-provider-icon">◇</span><span>Continue with DIAMOND</span><span className="auth-provider-arrow">→</span></button>
+              <button type="button" className="auth-provider auth-provider-diamond" onClick={() => changeMethod('diamond')}><span className="auth-provider-icon"><img src="/diamond.gif" alt="" /></span><span>Continue with DIAMOND</span><span className="auth-provider-arrow">→</span></button>
             </div>
             <small className="auth-footnote">Your DIAMOND ID is a unique username, not an email address. Choose any recovery email; it does not need to end in @diamond.com.</small>
           </>
