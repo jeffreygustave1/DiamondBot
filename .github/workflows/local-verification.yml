@@ -76,6 +76,12 @@ jobs:
           jar="/tmp/diamond-bot-cookies.txt"
           password="DiamondBot-CI-Password-2026!"
 
+          missing_id_code=$(curl --silent --show-error --output /tmp/missing-diamond-id.json --write-out '%{http_code}' \
+            -H 'content-type: application/json' -H 'origin: http://localhost:5173' -H 'referer: http://localhost:5173/' \
+            -X POST "$base/api/auth/sign-up/email" \
+            --data "$(jq -n --arg name 'Diamond Bot CI' --arg email "$TEST_EMAIL" --arg password "$password" '{name:$name,email:$email,password:$password}')")
+          test "$missing_id_code" = "400" || { cat /tmp/missing-diamond-id.json; exit 1; }
+
           signup_code=$(curl --silent --show-error --output /tmp/signup.json --write-out '%{http_code}' \
             --cookie-jar "$jar" --cookie "$jar" \
             -H 'content-type: application/json' \
