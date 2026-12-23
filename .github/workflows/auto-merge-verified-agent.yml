@@ -42,7 +42,7 @@ jobs:
             });
             const pr = pulls.data.find((item) =>
               item.head.sha === run.head_sha &&
-              item.user.login === owner &&
+              (item.user.login === owner || item.user.type === 'Bot') &&
               !item.draft
             );
             if (!pr) {
