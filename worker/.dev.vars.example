@@ -1,3 +1,4 @@
 # Copy this file to worker/.dev.vars for local development.
 # Generate a random secret locally; never commit the real value.
+APP_ORIGIN=http://localhost:5173
 BETTER_AUTH_SECRET=replace-with-a-long-random-secret

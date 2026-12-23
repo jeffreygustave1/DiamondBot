@@ -41,6 +41,16 @@ function createAuth(env: Env) {
     database: env.DB,
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.APP_ORIGIN,
+    // Short-lived signed cache reduces repeat D1 session reads while keeping
+    // revocation delay bounded to one minute. Sensitive auth flows can force
+    // a fresh database check with disableCookieCache.
+    session: {
+      cookieCache: {
+        enabled: true,
+        maxAge: 60,
+        strategy: 'compact',
+      },
+    },
     trustedOrigins: [env.APP_ORIGIN, 'https://diamondchat.pages.dev', 'https://diamondsite.pages.dev', 'https://diamond-lounge.pages.dev', 'https://diamondlux.pages.dev'],
     disabledPaths: ['/token'],
     plugins: [
@@ -98,6 +108,7 @@ function createAuth(env: Env) {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    try {
     const url = new URL(request.url);
     if (url.pathname === '/api/watch/catalog' && request.method === 'GET') {
       return Response.json(getWatchCatalog(), { headers: { 'cache-control': 'public, max-age=300' } });
@@ -115,6 +126,13 @@ export default {
 
     if (url.pathname === '/api/ready') {
       if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: { allow: 'GET' } });
+      const readinessCacheKey = new Request('https://diamondbot-cache.internal/api/ready');
+      try {
+        const cached = await caches.default.match(readinessCacheKey);
+        if (cached) return cached;
+      } catch {
+        // Cache is optional; the readiness checks remain authoritative.
+      }
       try {
         const tableResult = await env.DB.prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('user','session','account','verification','jwks','oauthClient','oauthResource','oauthClientResource','oauthRefreshToken','oauthAccessToken','oauthConsent','oauthClientAssertion')",
@@ -145,9 +163,13 @@ export default {
             status: 503, headers: { 'cache-control': 'no-store' },
           });
         }
-        return Response.json({ ready: true, service: 'diamond-bot-api', identity: 'ready' }, {
-          headers: { 'cache-control': 'no-store' },
+        const response = Response.json({ ready: true, service: 'diamond-bot-api', identity: 'ready' }, {
+          headers: { 'cache-control': 'public, max-age=15' },
         });
+        try { await caches.default.put(readinessCacheKey, response.clone()); } catch {
+          // A cache failure must not change a healthy readiness response.
+        }
+        return response;
       } catch {
         return Response.json({ ready: false, service: 'diamond-bot-api', reason: 'identity_database_unavailable' }, {
           status: 503, headers: { 'cache-control': 'no-store' },
@@ -739,5 +761,36 @@ export default {
     }
 
     return Response.json({ error: 'NOT_FOUND' }, { status: 404 });
+    } catch (error) {
+      const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      if (/D1_ERROR/i.test(detail) && /(daily row read limit|free tier)/i.test(detail)) {
+        const now = new Date();
+        const resetAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+        const retryAfter = Math.max(1, Math.ceil((resetAt.getTime() - now.getTime()) / 1000));
+        const origin = request.headers.get('Origin');
+        const headers = new Headers({
+          'cache-control': 'no-store',
+          'retry-after': String(retryAfter),
+          'x-diamond-database-reset': resetAt.toISOString(),
+          'vary': 'Origin',
+        });
+        if (origin) {
+          headers.set('access-control-allow-origin', origin);
+          headers.set('access-control-allow-credentials', 'true');
+          headers.set('access-control-allow-methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+          headers.set('access-control-allow-headers', 'Content-Type, Authorization');
+        }
+        return Response.json({
+          error: 'DATABASE_DAILY_LIMIT',
+          message: 'Diamondbot has reached today’s free database read allowance. Service will recover automatically after 00:00 UTC.',
+          retry_at: resetAt.toISOString(),
+        }, { status: 503, headers });
+      }
+      console.error('Unhandled Diamond Bot API error', error);
+      return Response.json({ error: 'INTERNAL_ERROR', message: 'The request could not be completed. Please try again.' }, {
+        status: 500,
+        headers: { 'cache-control': 'no-store' },
+      });
+    }
   },
 } satisfies ExportedHandler<Env>;

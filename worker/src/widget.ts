@@ -1,4 +1,4 @@
-type Site = { id: string; name: string; origin: string; welcome_message: string; theme_color: string };
+import { getPublicWidgetSite, hashKey } from './site-cache';
 type WidgetEnv = {
   DB: D1Database;
   ASSISTANT?: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
@@ -19,19 +19,6 @@ function cors(origin: string): Headers {
     'cache-control': 'no-store',
   });
 }
-async function digest(value: string): Promise<string> {
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-async function getSite(db: D1Database, key: string, origin: string): Promise<Site | null> {
-  if (!/^db_site_[A-Za-z0-9_-]{40,60}$/.test(key) || !origin) return null;
-  const keyHash = await digest(key);
-  const site = await db.prepare(
-    'SELECT id, name, origin, welcome_message, theme_color FROM bot_sites WHERE public_key_hash = ? AND is_enabled = 1',
-  ).bind(keyHash).first<Site>();
-  return site?.origin === origin ? site : null;
-}
-
 export async function handleWidgetRoutes(request: Request, env: WidgetEnv): Promise<Response | null> {
   const db = env.DB;
   const url = new URL(request.url);
@@ -58,7 +45,7 @@ export async function handleWidgetRoutes(request: Request, env: WidgetEnv): Prom
     catch { return json({ error: 'INVALID_JSON' }, 400); }
   }
   const key = request.method === 'GET' ? (url.searchParams.get('site_key') ?? '') : (typeof payload.site_key === 'string' ? payload.site_key : '');
-  const site = await getSite(db, key, origin);
+  const site = await getPublicWidgetSite(db, key, origin);
   if (!site) return json({ error: 'SITE_ORIGIN_NOT_ALLOWED' }, 403);
 
   if (request.method === 'GET') {
@@ -76,23 +63,17 @@ export async function handleWidgetRoutes(request: Request, env: WidgetEnv): Prom
   const message = typeof payload.message === 'string' ? payload.message.trim() : '';
   if (!message || message.length > 2000) return json({ error: 'INVALID_MESSAGE', message: 'Messages must contain 1–2,000 characters.' }, 400, cors(origin));
   const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
-  const visitorHash = await digest(site.id + ':' + ip);
+  const visitorHash = await hashKey(site.id + ':' + ip);
   const today = new Date().toISOString().slice(0, 10);
-  await db.prepare(
-    'INSERT INTO bot_widget_rate_limits (site_id, visitor_hash, usage_date, request_count) VALUES (?, ?, ?, 1) ON CONFLICT(site_id, visitor_hash, usage_date) DO UPDATE SET request_count = request_count + 1',
-  ).bind(site.id, visitorHash, today).run();
   const visitorLimit = await db.prepare(
-    'SELECT request_count FROM bot_widget_rate_limits WHERE site_id = ? AND visitor_hash = ? AND usage_date = ?',
+    'INSERT INTO bot_widget_rate_limits (site_id, visitor_hash, usage_date, request_count) VALUES (?, ?, ?, 1) ON CONFLICT(site_id, visitor_hash, usage_date) DO UPDATE SET request_count = request_count + 1 WHERE request_count < 20 RETURNING request_count',
   ).bind(site.id, visitorHash, today).first<{ request_count: number }>();
-  if ((visitorLimit?.request_count ?? 0) > 20) return json({ error: 'RATE_LIMITED', message: 'Please try again tomorrow.' }, 429, cors(origin));
+  if (!visitorLimit) return json({ error: 'RATE_LIMITED', message: 'Please try again tomorrow.' }, 429, cors(origin));
 
-  await db.prepare(
-    "INSERT INTO bot_site_usage (site_id, usage_date, visitor_messages) VALUES (?, ?, 1) ON CONFLICT(site_id, usage_date) DO UPDATE SET visitor_messages = visitor_messages + 1",
-  ).bind(site.id, today).run();
   const siteUsage = await db.prepare(
-    'SELECT visitor_messages FROM bot_site_usage WHERE site_id = ? AND usage_date = ?',
+    'INSERT INTO bot_site_usage (site_id, usage_date, visitor_messages) VALUES (?, ?, 1) ON CONFLICT(site_id, usage_date) DO UPDATE SET visitor_messages = visitor_messages + 1 WHERE visitor_messages < 500 RETURNING visitor_messages',
   ).bind(site.id, today).first<{ visitor_messages: number }>();
-  if ((siteUsage?.visitor_messages ?? 0) > 500) return json({ error: 'SITE_DAILY_LIMIT', message: 'This website has reached its daily message limit.' }, 429, cors(origin));
+  if (!siteUsage) return json({ error: 'SITE_DAILY_LIMIT', message: 'This website has reached its daily message limit.' }, 429, cors(origin));
 
   const suppliedConversation = typeof payload.conversation_id === 'string' && /^[0-9a-f-]{36}$/i.test(payload.conversation_id)
     ? payload.conversation_id : '';

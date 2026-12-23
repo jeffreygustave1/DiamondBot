@@ -4,7 +4,7 @@ compatibility_date = "2026-08-04"
 compatibility_flags = ["nodejs_compat"]
 
 [vars]
-APP_ORIGIN = "http://localhost:5173"
+APP_ORIGIN = "https://diamondbot.pages.dev"
 DISCORD_APPLICATION_ID = "1576875480575905832"
 
 [[d1_databases]]
