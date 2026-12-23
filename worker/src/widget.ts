@@ -1,4 +1,4 @@
-import { getPublicWidgetSite } from './site-cache';
+import { getPublicWidgetSite, hashKey } from './site-cache';
 type WidgetEnv = {
   DB: D1Database;
   ASSISTANT?: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
@@ -63,7 +63,7 @@ export async function handleWidgetRoutes(request: Request, env: WidgetEnv): Prom
   const message = typeof payload.message === 'string' ? payload.message.trim() : '';
   if (!message || message.length > 2000) return json({ error: 'INVALID_MESSAGE', message: 'Messages must contain 1–2,000 characters.' }, 400, cors(origin));
   const ip = request.headers.get('cf-connecting-ip') ?? 'unknown';
-  const visitorHash = await digest(site.id + ':' + ip);
+  const visitorHash = await hashKey(site.id + ':' + ip);
   const today = new Date().toISOString().slice(0, 10);
   const visitorLimit = await db.prepare(
     'INSERT INTO bot_widget_rate_limits (site_id, visitor_hash, usage_date, request_count) VALUES (?, ?, ?, 1) ON CONFLICT(site_id, visitor_hash, usage_date) DO UPDATE SET request_count = request_count + 1 WHERE request_count < 20 RETURNING request_count',
