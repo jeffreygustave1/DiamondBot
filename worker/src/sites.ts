@@ -1,4 +1,4 @@
-import { getPublicWidgetSite, hashKey } from './site-cache';
+import { hashKey } from './hash';
 
 type SiteRow = {
   id: string;
@@ -60,7 +60,10 @@ export async function handleSiteRoutes(
     const key = url.searchParams.get('site_key') ?? '';
     const origin = request.headers.get('Origin') ?? '';
     if (!/^db_site_[A-Za-z0-9_-]{40,60}$/.test(key) || !origin) return json({ error: 'INVALID_WIDGET_REQUEST' }, 400);
-    const site = await getPublicWidgetSite(db, key, origin);
+    const keyHash = await hashKey(key);
+    const site = await db.prepare(
+      'SELECT id, name, origin, welcome_message, theme_color FROM bot_sites WHERE public_key_hash = ? AND is_enabled = 1',
+    ).bind(keyHash).first<Pick<SiteRow, 'id' | 'name' | 'origin' | 'welcome_message' | 'theme_color'>>();
     if (!site || site.origin !== origin) return json({ error: 'SITE_ORIGIN_NOT_ALLOWED' }, 403);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: widgetCors(origin) });
     await db.prepare(
