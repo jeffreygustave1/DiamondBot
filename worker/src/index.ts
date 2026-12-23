@@ -41,6 +41,16 @@ function createAuth(env: Env) {
     database: env.DB,
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.APP_ORIGIN,
+    // Short-lived signed cache reduces repeat D1 session reads while keeping
+    // revocation delay bounded to one minute. Sensitive auth flows can force
+    // a fresh database check with disableCookieCache.
+    session: {
+      cookieCache: {
+        enabled: true,
+        maxAge: 60,
+        strategy: 'compact',
+      },
+    },
     trustedOrigins: [env.APP_ORIGIN, 'https://diamondchat.pages.dev', 'https://diamondsite.pages.dev', 'https://diamond-lounge.pages.dev', 'https://diamondlux.pages.dev'],
     disabledPaths: ['/token'],
     plugins: [
