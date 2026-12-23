@@ -40,3 +40,7 @@ npm install
 npm run dev
 npm run build
 ```
+
+## Verified autonomous changes
+
+DiamondBot agent branches use the `Diamond Bot CI` and `Diamond Bot local verification` workflows. Same-repository agent pull requests are automatically squash-merged only after both checks pass. Production D1 migrations, Worker deployment configuration, credential files, and workflow changes remain protected for manual review.
