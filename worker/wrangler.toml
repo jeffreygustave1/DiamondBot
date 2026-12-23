@@ -6,11 +6,12 @@ compatibility_flags = ["nodejs_compat"]
 [vars]
 APP_ORIGIN = "https://diamondbot.pages.dev"
 DISCORD_APPLICATION_ID = "1576875480575905832"
+DISCORD_PUBLIC_KEY = "22292df819c1d0f5082b59ffcd6f96d0bf04a515ae372fa1a97d5b314df58d04"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "diamond-bot-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "dc2119ff-be3a-41a7-9b42-6d5a60a03d45"
 migrations_dir = "migrations"
 
 
