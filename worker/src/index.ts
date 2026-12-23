@@ -170,7 +170,22 @@ export default {
           // A cache failure must not change a healthy readiness response.
         }
         return response;
-      } catch {
+      } catch (error) {
+        const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+        if (/D1_ERROR/i.test(detail) && /(daily row read limit|free tier)/i.test(detail)) {
+          const now = new Date();
+          const resetAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+          const retryAfter = Math.max(1, Math.ceil((resetAt.getTime() - now.getTime()) / 1000));
+          return Response.json({
+            ready: false,
+            service: 'diamond-bot-api',
+            reason: 'database_daily_limit',
+            retry_at: resetAt.toISOString(),
+          }, {
+            status: 503,
+            headers: { 'cache-control': 'no-store', 'retry-after': String(retryAfter) },
+          });
+        }
         return Response.json({ ready: false, service: 'diamond-bot-api', reason: 'identity_database_unavailable' }, {
           status: 503, headers: { 'cache-control': 'no-store' },
         });
