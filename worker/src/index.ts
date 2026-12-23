@@ -125,6 +125,13 @@ export default {
 
     if (url.pathname === '/api/ready') {
       if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: { allow: 'GET' } });
+      const readinessCacheKey = new Request('https://diamondbot-cache.internal/api/ready');
+      try {
+        const cached = await caches.default.match(readinessCacheKey);
+        if (cached) return cached;
+      } catch {
+        // Cache is optional; the readiness checks remain authoritative.
+      }
       try {
         const tableResult = await env.DB.prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('user','session','account','verification','jwks','oauthClient','oauthResource','oauthClientResource','oauthRefreshToken','oauthAccessToken','oauthConsent','oauthClientAssertion')",
@@ -155,9 +162,13 @@ export default {
             status: 503, headers: { 'cache-control': 'no-store' },
           });
         }
-        return Response.json({ ready: true, service: 'diamond-bot-api', identity: 'ready' }, {
-          headers: { 'cache-control': 'no-store' },
+        const response = Response.json({ ready: true, service: 'diamond-bot-api', identity: 'ready' }, {
+          headers: { 'cache-control': 'public, max-age=15' },
         });
+        try { await caches.default.put(readinessCacheKey, response.clone()); } catch {
+          // A cache failure must not change a healthy readiness response.
+        }
+        return response;
       } catch {
         return Response.json({ ready: false, service: 'diamond-bot-api', reason: 'identity_database_unavailable' }, {
           status: 503, headers: { 'cache-control': 'no-store' },
