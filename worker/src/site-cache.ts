@@ -8,7 +8,7 @@ export type PublicWidgetSite = {
 
 const CACHE_SECONDS = 15;
 
-async function hashKey(key: string): Promise<string> {
+export async function hashKey(key: string): Promise<string> {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
   return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -29,7 +29,7 @@ export async function getPublicWidgetSite(db: D1Database, key: string, origin: s
   try {
     const cached = await caches.default.match(cacheKey);
     if (cached) {
-      const site = await cached.json<PublicWidgetSite>();
+      const site = await cached.json() as PublicWidgetSite;
       return site?.origin === origin ? site : null;
     }
   } catch {
