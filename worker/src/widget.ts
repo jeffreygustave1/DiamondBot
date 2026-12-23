@@ -1,4 +1,5 @@
-import { getPublicWidgetSite, hashKey } from './site-cache';
+import { hashKey } from './hash';
+type PublicWidgetSite = { id: string; name: string; origin: string; welcome_message: string; theme_color: string };
 type WidgetEnv = {
   DB: D1Database;
   ASSISTANT?: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
@@ -45,8 +46,12 @@ export async function handleWidgetRoutes(request: Request, env: WidgetEnv): Prom
     catch { return json({ error: 'INVALID_JSON' }, 400); }
   }
   const key = request.method === 'GET' ? (url.searchParams.get('site_key') ?? '') : (typeof payload.site_key === 'string' ? payload.site_key : '');
-  const site = await getPublicWidgetSite(db, key, origin);
-  if (!site) return json({ error: 'SITE_ORIGIN_NOT_ALLOWED' }, 403);
+  if (!/^db_site_[A-Za-z0-9_-]{40,60}$/.test(key) || !origin) return json({ error: 'INVALID_WIDGET_REQUEST' }, 400);
+  const keyHash = await hashKey(key);
+  const site = await db.prepare(
+    'SELECT id, name, origin, welcome_message, theme_color FROM bot_sites WHERE public_key_hash = ? AND is_enabled = 1',
+  ).bind(keyHash).first<PublicWidgetSite>();
+  if (!site || site.origin !== origin) return json({ error: 'SITE_ORIGIN_NOT_ALLOWED' }, 403);
 
   if (request.method === 'GET') {
     const conversationId = url.searchParams.get('conversation_id') ?? '';
