@@ -1,4 +1,4 @@
-import { getPublicWidgetSite } from './site-cache';
+import { getPublicWidgetSite, hashKey } from './site-cache';
 
 type SiteRow = {
   id: string;
