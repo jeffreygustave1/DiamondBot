@@ -1,19 +1,14 @@
 name: Diamond Bot production deployment
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "worker/**"
-      - "package.json"
-      - "package-lock.json"
-      - ".github/workflows/deploy-worker.yml"
-  schedule:
-    - cron: "10 0 * * *"
   workflow_dispatch:
     inputs:
       confirm_deploy:
-        description: "Type DEPLOY to create/update the production Worker and apply remote D1 migrations"
+        description: "Type DEPLOY to deploy the production Identity Worker"
+        required: true
+        type: string
+      confirm_production_migrations:
+        description: "Type MIGRATE to apply pending migrations to the live DIAMOND account database"
         required: true
         type: string
 
@@ -26,7 +21,7 @@ concurrency:
 
 jobs:
   deploy-worker:
-    if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || inputs.confirm_deploy == 'DEPLOY' }}
+    if: ${{ inputs.confirm_deploy == 'DEPLOY' && inputs.confirm_production_migrations == 'MIGRATE' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -92,6 +87,11 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler deploy --config worker/wrangler.toml
 
+      - name: Verify production Identity readiness
+        run: |
+          set -euo pipefail
+          ready="$(curl --silent --show-error --fail https://diamondbot.pages.dev/api/ready)"
+          printf '%s' "$ready" | jq -e '.ready == true and .identity == "ready"'
       - name: Verify production DIAMOND OIDC discovery and signing keys
         run: |
           set -euo pipefail

@@ -113,6 +113,48 @@ export default {
       });
     }
 
+    if (url.pathname === '/api/ready') {
+      if (request.method !== 'GET') return new Response('Method not allowed', { status: 405, headers: { allow: 'GET' } });
+      try {
+        const tableResult = await env.DB.prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('user','session','account','verification','jwks','oauthClient','oauthResource','oauthClientResource','oauthRefreshToken','oauthAccessToken','oauthConsent','oauthClientAssertion')",
+        ).all<{ name: string }>();
+        const availableTables = new Set(tableResult.results.map((row) => row.name));
+        const requiredTables = ['user', 'session', 'account', 'verification', 'jwks', 'oauthClient', 'oauthResource', 'oauthClientResource', 'oauthRefreshToken', 'oauthAccessToken', 'oauthConsent', 'oauthClientAssertion'];
+        if (requiredTables.some((name) => !availableTables.has(name))) {
+          return Response.json({ ready: false, service: 'diamond-bot-api', reason: 'identity_schema_incomplete' }, {
+            status: 503, headers: { 'cache-control': 'no-store' },
+          });
+        }
+        const clients = await env.DB.prepare(
+          'SELECT COUNT(*) AS count FROM oauthClient WHERE disabled = 0 AND clientId IN (?, ?, ?, ?)',
+        ).bind(
+          'BHmD7n2Hj6lutrs6rDHs9p8TIQTmGWx3',
+          'xmc1CgdM5IByyuwAOFKOLPmvH6eBiyhc',
+          '2zX1FarFbtg1dn5mgru4acm0cFGOSXvn',
+          'QJABHzWBTzeyHTSd4aXgZ0uLcJXSNS3h',
+        ).first<{ count: number }>();
+        if (Number(clients?.count ?? 0) !== 4) {
+          return Response.json({ ready: false, service: 'diamond-bot-api', reason: 'first_party_clients_incomplete' }, {
+            status: 503, headers: { 'cache-control': 'no-store' },
+          });
+        }
+        const keys = await env.DB.prepare('SELECT COUNT(*) AS count FROM jwks').first<{ count: number }>();
+        if (Number(keys?.count ?? 0) < 1) {
+          return Response.json({ ready: false, service: 'diamond-bot-api', reason: 'identity_signing_keys_missing' }, {
+            status: 503, headers: { 'cache-control': 'no-store' },
+          });
+        }
+        return Response.json({ ready: true, service: 'diamond-bot-api', identity: 'ready' }, {
+          headers: { 'cache-control': 'no-store' },
+        });
+      } catch {
+        return Response.json({ ready: false, service: 'diamond-bot-api', reason: 'identity_database_unavailable' }, {
+          status: 503, headers: { 'cache-control': 'no-store' },
+        });
+      }
+    }
+
     if (url.pathname === '/api/discord/interactions') {
       if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
       if (!env.DISCORD_PUBLIC_KEY) return Response.json({ error: 'DISCORD_NOT_CONFIGURED' }, { status: 503 });

@@ -4,7 +4,8 @@ This Cloudflare Worker serves Diamond Bot authentication, website chat, owner in
 
 ## Live endpoints
 
-- `GET /api/health` — Worker health.
+- `GET /api/health` — liveness only; it does not prove that Identity storage is ready.
+- `GET /api/ready` — checks the Better Auth/OIDC schema, all four enabled first-party clients and at least one signing key; returns `503` if the database is unavailable or Identity is incomplete.
 - `POST /api/discord/interactions` — signed Discord interactions; requires `DISCORD_PUBLIC_KEY`.
 - `/api/sites/*` — authenticated website installation management.
 - `/api/widget/*` — public widget configuration and visitor conversations/messages.
@@ -31,5 +32,7 @@ The existing Discord application (ID `1576875480575905832`) and Worker public ke
 3. Apply local migrations: `npx wrangler d1 migrations apply diamond-bot-db --local --config worker/wrangler.toml`.
 4. Start the API: `npm run dev:api`.
 5. Start the frontend separately: `npm run dev`.
+
+Production Identity deployment and remote D1 migrations are manual-only. The deployment workflow requires both `DEPLOY` and `MIGRATE` confirmations; pushes and schedules never mutate the live identity database. The workflow verifies `/api/ready`, OIDC discovery and JWKS before it can pass.
 
 Do not commit secrets, publish a private Discord bot token, or enable paid services without explicit approval.

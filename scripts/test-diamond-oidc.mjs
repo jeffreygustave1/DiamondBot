@@ -141,6 +141,13 @@ assert.ok(jwks.keys?.length > 0, 'Issuer must publish at least one signing key')
 const idTokenHeader = JSON.parse(Buffer.from(tokens.id_token.split('.')[0], 'base64url').toString('utf8'));
 assert.ok(jwks.keys.some((key) => key.kid === idTokenHeader.kid), 'ID token signing key must be present in JWKS');
 
+const readinessResponse = await fetch(`${base}/api/ready`);
+assert.equal(readinessResponse.status, 200, 'API readiness must verify the Identity schema, first-party clients and signing keys');
+const readiness = await readinessResponse.json();
+assert.equal(readiness.ready, true);
+assert.equal(readiness.identity, 'ready');
+
+
 const idClaims = JSON.parse(Buffer.from(tokens.id_token.split('.')[1], 'base64url').toString('utf8'));
 assert.equal(idClaims.aud, clientId);
 assert.equal(idClaims.nonce, nonce);
