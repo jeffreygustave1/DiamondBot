@@ -1,3 +1,5 @@
+import { getPublicWidgetSite } from './site-cache';
+
 type SiteRow = {
   id: string;
   name: string;
@@ -36,11 +38,6 @@ function createPublicKey(): string {
   return 'db_site_' + btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-async function hashKey(key: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 function widgetCors(origin: string): Headers {
   return new Headers({
     'access-control-allow-origin': origin,
@@ -63,10 +60,7 @@ export async function handleSiteRoutes(
     const key = url.searchParams.get('site_key') ?? '';
     const origin = request.headers.get('Origin') ?? '';
     if (!/^db_site_[A-Za-z0-9_-]{40,60}$/.test(key) || !origin) return json({ error: 'INVALID_WIDGET_REQUEST' }, 400);
-    const keyHash = await hashKey(key);
-    const site = await db.prepare(
-      'SELECT id, name, origin, welcome_message, theme_color FROM bot_sites WHERE public_key_hash = ? AND is_enabled = 1',
-    ).bind(keyHash).first<{ id: string; name: string; origin: string; welcome_message: string; theme_color: string }>();
+    const site = await getPublicWidgetSite(db, key, origin);
     if (!site || site.origin !== origin) return json({ error: 'SITE_ORIGIN_NOT_ALLOWED' }, 403);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: widgetCors(origin) });
     await db.prepare(
