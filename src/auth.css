@@ -46,3 +46,11 @@
 .oauth-deny-button{width:100%;padding:12px;border:1px solid rgba(210,224,255,.18);border-radius:12px;background:transparent;color:#dce5f4;font:inherit;cursor:pointer}
 .oauth-deny-button:disabled{opacity:.55;cursor:wait}
 @media(max-width:520px){.oauth-consent-card{padding:25px 20px;border-radius:20px}}
+
+/* Optical fit: native DiamondBot GIF uses a padded 500×316 canvas.
+   Fit the visible gemstone, not the empty animation canvas. Scope to the
+   original product art so member avatars are not magnified. */
+:is(.brand-gem-clip,.welcome-gem-clip,.profile-gem-clip):has(> img[src="/diamond.gif"]){overflow:hidden}
+:is(.brand-gem-clip,.welcome-gem-clip,.profile-gem-clip) > img[src="/diamond.gif"]{
+  position:absolute;left:50%;top:50%;width:500%;height:316%;max-width:none;max-height:none;object-fit:contain;transform:translate(-50%,-50%);margin:0;
+}
