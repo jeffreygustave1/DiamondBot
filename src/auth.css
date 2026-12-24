@@ -54,3 +54,12 @@
 :is(.brand-gem-clip,.welcome-gem-clip,.profile-gem-clip) > img[src="/diamond.gif"]{
   position:absolute;left:50%;top:50%;width:500%;height:316%;max-width:none;max-height:none;object-fit:contain;transform:translate(-50%,-50%);margin:0;
 }
+
+/* Method chooser remains reachable on compact phones, with a clear selected account action. */
+.auth-dialog{max-height:calc(100dvh - 40px);overflow-y:auto}
+.auth-switch[role="group"]{margin:0 0 8px}
+.auth-switch[role="group"] button[aria-pressed="true"]{text-decoration:underline;text-underline-offset:4px}
+.auth-switch[role="group"] button:focus-visible,.auth-provider:focus-visible{outline:2px solid #bfa575;outline-offset:2px}
+.auth-provider>span:nth-child(2){min-width:0;overflow-wrap:anywhere}
+.auth-provider small{max-width:42%;text-align:right;line-height:1.25;flex:0 0 auto}
+@media(max-width:520px){.auth-provider-list{gap:7px;margin-top:15px}.auth-provider{min-height:48px;padding:8px 10px;gap:8px}}
