@@ -1,0 +1,32 @@
+name: Trusted device reference security checks
+on:
+  pull_request:
+    paths:
+      - 'security/trusted-device/**'
+      - '.github/workflows/trusted-device-reference.yml'
+  push:
+    branches:
+      - 'feature/diamond-trusted-device-review'
+permissions:
+  contents: read
+jobs:
+  isolated-reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test isolated proof and one-use state machine
+        run: node --test security/trusted-device/reference.test.mjs
+      - name: Verify review schema in disposable local SQLite
+        run: |
+          python3 - <<'PY'
+          import sqlite3
+          db=sqlite3.connect(':memory:')
+          db.executescript(open('security/trusted-device/schema-review.sql').read())
+          tables=db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+          assert len(tables)==4
+          print('Review schema loaded locally; no production DB access.')
+          PY
