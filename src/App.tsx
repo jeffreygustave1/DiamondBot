@@ -924,7 +924,7 @@ function App() {
           ) : (
             <section className="empty-state"><div className="empty-icon">{current.icon}</div><div className="eyebrow">COMING TO DIAMOND BOT</div><h2>{active} is part of the plan.</h2><p>{current.detail} This area is a starting point for the platform build. Its real features will be connected in upcoming development steps.</p><button className="primary-button" onClick={() => setActive('Overview')}>Back to overview <span>→</span></button></section>
           )}
-          <footer className="page-footer"><span>DIAMOND BOT</span><span>Created by <a href="/jeffrey-gustave.html">Jeffrey Gustave</a> · Independent community platform</span></footer>
+          <footer className="page-footer"><span>DIAMOND BOT</span><span>Created by <a href="/jeffrey-gustave">Jeffrey Gustave</a> · <a href="https://diamondofficial.pages.dev/">DIAMOND Official</a></span></footer>
         </section>
       </main>
       {authOpen && <AuthDialog onClose={() => setAuthOpen(false)} />}
