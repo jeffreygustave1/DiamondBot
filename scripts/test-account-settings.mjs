@@ -163,11 +163,26 @@ try{
  await post("devices/revoke",l,{deviceId:current.id},409);
  const pending=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture",password}});
  const signInCode=(await call("/api/identity/sign-in-requests",{cookie:l,origin:identity})).data.requests[0].code;
- const l2=(await call("/api/identity/sign-in/confirm",{cookie:pending.cookie,origin:identity,body:{code:signInCode}})).cookie;
- await call("/api/identity/trusted-device/enroll/request",{cookie:l2,origin:identity,body:{}});
- await call("/api/identity/trusted-device/enroll/confirm",{cookie:l2,origin:identity,body:{code:legacyOTP}});
+ const l2=(await call("/api/identity/sign-in/confirm",{cookie:pending.cookie,origin:identity,body:{code:signInCode,trustThisDevice:true}})).cookie;
+ await call("/api/identity/trusted-device/enroll/request",{cookie:l2,origin:identity,body:{},expected:403});
  sqlite.prepare("UPDATE identity_trusted_session SET created_ms=created_ms-120000 WHERE user_id=?").run(luid);
  assert.equal((await get("settings",l)).data.devices.length,2);
+ // A and B both receive the same newly pending C code, never external email.
+ const legacyBackupBefore=legacyOTP;
+ const pendingC=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture",password}});
+ await call("/api/identity/sign-in-requests",{cookie:pendingC.cookie,origin:identity,expected:401});
+ const aCodes=(await call("/api/identity/sign-in-requests",{cookie:l,origin:identity})).data.requests;
+ const bCodes=(await call("/api/identity/sign-in-requests",{cookie:l2,origin:identity})).data.requests;
+ assert.deepEqual(aCodes,bCodes);assert.equal(aCodes.length,1);
+ const legacyC=await call("/api/identity/sign-in/confirm",{cookie:pendingC.cookie,origin:identity,body:{code:aCodes[0].code}});
+ assert.deepEqual(legacyC.data,{ok:true});
+ const cState=(await call("/api/identity/trusted-device",{cookie:legacyC.cookie,origin:identity})).data;
+ assert.equal(cState.enrolled,false);assert.equal(cState.enrollmentMethod,"existing-trusted");assert.equal(cState.hasTrustedDevices,true);
+ await call("/api/identity/sign-in-requests",{cookie:legacyC.cookie,origin:identity,expected:403});
+ await call("/api/identity/trusted-device/enroll/request",{cookie:legacyC.cookie,origin:identity,body:{},expected:403});
+ assert.equal(legacyOTP,legacyBackupBefore);
+ assert.equal((await get("settings",l)).data.devices.length,2);
+
  const change=(await post("password/start",l,{currentPassword:password})).data;
  assert.equal(change.proof,"security-mail");assert.equal((await get("password/inbox",l)).data.messages.length,0);
  await get("password/inbox",a,403);

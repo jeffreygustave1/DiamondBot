@@ -353,8 +353,9 @@ export function createNativeFirst({db,enabled=false,onboardingEnabled=false,secr
    ]);
    if(changed.some(x=>x.meta?.changes!==1))fail('INVALID_DEVICE_PROOF');
    const user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:row.user_id}]});
-   await issue(ctx,user,'passkey',row.policy_epoch,native.credential_id);ctx.setCookie(RETURN_COOKIE,'',{...sessionCookieOptions,maxAge:0});
-   return ctx.json({ok:true,deviceVerified:true});
+   const signed=await issue(ctx,user,'passkey',row.policy_epoch,native.credential_id);ctx.setCookie(RETURN_COOKIE,'',{...sessionCookieOptions,maxAge:0});
+   const trust=await db.prepare('SELECT 1 AS ok FROM identity_trusted_session WHERE session_id=? AND user_id=?').bind(signed.id,user.id).first();
+   return ctx.json({ok:true,deviceVerified:true,...(trust?{}:{enrolled:false,trustLimitReached:true})});
   }),
   diamondNativeRecoveryStart:createAuthEndpoint('/diamond-native/recovery/start',{method:'POST',body:z.object({identifier:z.string().min(3).max(254),password:z.string().min(1).max(128),recoveryCode:z.string().regex(/^[a-f0-9]{6}(?:-[a-f0-9]{6}){3}$/i)}).strict()},async ctx=>{
    safeEndpoint(ctx);const {user,account,aliasHash}=await credentials(ctx,ctx.body.identifier,ctx.body.password),t=now();

@@ -171,7 +171,7 @@ export function createQrSignIn({db,enabled=false,secret,nativeVerified=async()=>
   }catch(error){return mapped(error);}
  }
  const plugin={id:'diamond-qr-signin',endpoints:{
-  diamondQrRedeem:createAuthEndpoint('/diamond-qr/redeem',{method:'POST',body:z.object({}).strict()},async ctx=>{
+  diamondQrRedeem:createAuthEndpoint('/diamond-qr/redeem',{method:'POST',body:z.object({trustThisDevice:z.boolean().optional()}).strict()},async ctx=>{
    const reject=(code,status=400)=>{throw new APIError(errorStatus[status]??'BAD_REQUEST',{code,message:code});};
    if(!configured)reject('QR_UNAVAILABLE',503);
    if(!validOrigin(ctx.request)||ctx.request.headers.get('content-type')!=='application/json')reject('FORBIDDEN',403);
@@ -189,11 +189,11 @@ export function createQrSignIn({db,enabled=false,secret,nativeVerified=async()=>
    if(consumed.meta?.changes!==1)reject('QR_NOT_APPROVED',409);
    const user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:owner.uid}]});
    if(!user)reject('QR_UNAVAILABLE',503);
-   const session=await issueQrSession(ctx,user.id,owner.epoch,owner.kind);
-   if(!session)reject('QR_UNAVAILABLE',503);
-   await setSessionCookie(ctx,{session,user});
+   const issued=await issueQrSession(ctx,user.id,owner.epoch,owner.kind,ctx.body.trustThisDevice===true);
+   if(!issued)reject('QR_UNAVAILABLE',503);
+   await setSessionCookie(ctx,{session:issued.session,user});
    ctx.setCookie(COOKIE,'',{...cookieOptions,maxAge:0});
-   return ctx.json({ok:true});
+   return ctx.json({ok:true,...issued.trustResult});
   })
  }};
  return {handle,plugin};

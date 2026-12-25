@@ -30,6 +30,15 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
  const policy=async id=>await db.prepare('SELECT user_id,epoch FROM identity_signin_policy WHERE user_id=?').bind(id).first();
  const trusted=async (uid,sid)=>await db.prepare('SELECT t.session_id FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)').bind(uid,sid,new Date(now()).toISOString()).first();
  const anyTrusted=async uid=>await db.prepare('SELECT t.session_id FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND datetime(s.expiresAt)>datetime(?) LIMIT 1').bind(uid,new Date(now()).toISOString()).first();
+ // Only called after a real, one-use internal Mail or QR proof issued this
+ // exact session. The D1 statement serializes the cap + owner/epoch checks.
+ const addProvenTrust=async (uid,sid,epoch)=>{
+  const t=now(),stamp=new Date(t).toISOString();
+  const result=await db.prepare("INSERT OR IGNORE INTO identity_trusted_session(session_id,user_id,created_ms) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM identity_signin_policy WHERE user_id=? AND epoch=?) AND EXISTS(SELECT 1 FROM session WHERE id=? AND userId=? AND datetime(expiresAt)>datetime(?)) AND (SELECT COUNT(*) FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND datetime(s.expiresAt)>datetime(?))<10").bind(sid,uid,t,uid,epoch,sid,uid,stamp,uid,stamp).run();
+  if(result.meta?.changes===1||await trusted(uid,sid))return {enrolled:true};
+  const count=await db.prepare("SELECT COUNT(*) AS n FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND datetime(s.expiresAt)>datetime(?)").bind(uid,stamp).first();
+  return {enrolled:false,...(count?.n>=10?{trustLimitReached:true}:{})};
+ };
  const beforeSession=async (session)=>{
   if(!enabled)return;
   if(!configured)fail('SIGN_IN_UNAVAILABLE','SERVICE_UNAVAILABLE');
@@ -102,7 +111,7 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    }
    return ctx.json({challengeRequired:true,expiresAt:t+TTL,...(nativePasskeyAvailable?{nativePasskeyAvailable:true}:{})});
   }),
-  diamondTrustedConfirm:createAuthEndpoint('/diamond-sign-in/confirm',{method:'POST',body:z.object({code:z.string().regex(/^\d{6}$/)})},async ctx=>{
+  diamondTrustedConfirm:createAuthEndpoint('/diamond-sign-in/confirm',{method:'POST',body:z.object({code:z.string().regex(/^\d{6}$/),trustThisDevice:z.boolean().optional()}).strict()},async ctx=>{
    safeRequest(ctx);
    const token=ctx.getCookie(COOKIE);
    if(typeof token!=='string'||!/^[0-9a-f]{64}$/.test(token))fail('INVALID_OR_EXPIRED_CODE');
@@ -122,9 +131,10 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    permittedUser=row.user_id;permittedEpoch=row.policy_epoch;
    const session=await ctx.context.internalAdapter.createSession(row.user_id,false);
    if(!session)fail('SIGN_IN_UNAVAILABLE','SERVICE_UNAVAILABLE');
+   const trustResult=ctx.body.trustThisDevice?await addProvenTrust(row.user_id,session.id,row.policy_epoch):{};
    await setSessionCookie(ctx,{session,user});
    ctx.setCookie(COOKIE,'',{...cookieOptions,maxAge:0});
-   return ctx.json({ok:true}); // no session token in JSON
+   return ctx.json({ok:true,...trustResult}); // no session token in JSON
   }),
   diamondDeviceRecoveryStart:createAuthEndpoint('/diamond-sign-in/recovery/start',{method:'POST',body:z.object({identifier:z.string().min(3).max(254),password:z.string().min(1).max(128)})},async ctx=>{
    safeRequest(ctx);
@@ -189,7 +199,8 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    const signInPending=enrolled&&!!await db.prepare("SELECT 1 AS ok FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>? LIMIT 1").bind(uid,now()).first();
    const pushStatus=enrolled&&push?await push.status({userId:uid,sessionId:sid}):{enabled:false,enrolled:false,vapidPublicKey:''};
    const native=!!await nativeVerified(uid);
-   return json({eligible:native?enrolled:validEmail(session.user.email),pending:native?false:!!pending,enrolled,signInPending,push:pushStatus,...(native?{enrollmentMethod:'passkey'}:{})});
+   const hasPolicy=!!await policy(uid),hasTrustedDevices=enrolled||!!await anyTrusted(uid);
+   return json({eligible:native?enrolled:validEmail(session.user.email),pending:!hasPolicy&&!native&&!!pending,enrolled,signInPending,push:pushStatus,hasTrustedDevices,enrollmentMethod:native?'passkey':hasPolicy?'existing-trusted':'first-email'});
   }
   if(pathname==='/api/identity/sign-in-requests'&&request.method==='GET'){
    // Same-origin fetch, no cross-origin JSON or cache exposure.
@@ -197,7 +208,7 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    if(!await trusted(uid,sid))return json({error:'TRUSTED_DEVICE_REQUIRED'},403);
    const t=now(),results=await db.prepare("SELECT id,created_ms,expires_ms FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>? ORDER BY created_ms DESC LIMIT 5").bind(uid,t).all();
    const requests=await Promise.all((results.results??[]).map(async r=>({id:r.id,code:await codeFor(secret,r.id,uid),createdAt:r.created_ms,expiresAt:r.expires_ms})));
-   return json({requests});
+   return json({requests,serverTime:t});
   }
   if(request.method!=='POST'||!same(request,origin))return json({error:'FORBIDDEN'},403);
   if(pathname==='/api/identity/device-subscribe'||pathname==='/api/identity/device-unsubscribe'){
@@ -213,6 +224,10 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    const result=await push.subscribe({userId:uid,sessionId:sid,subscription:payload});
    return result.ok?json(result):json({error:'INVALID_SUBSCRIPTION'},400);
   }
+  // Backup delivery is only for initial enrollment. Once a policy exists,
+  // another device must authenticate through existing trusted Mail/QR, or
+  // explicitly pursue lost-device recovery (which revokes intentionally).
+  if(await policy(uid))return json({error:'EXISTING_TRUST_REQUIRED'},403);
   const created=new Date(session.session.createdAt).getTime(),t=now();
   if(!validEmail(session.user.email)||!Number.isFinite(created)||created>t||t-created>15*60000||typeof send!=='function')return json({error:'FRESH_VERIFIED_SESSION_REQUIRED'},403);
   let body;try{body=await readBody(request,256);}catch{return json({error:'INVALID_REQUEST'},400);}
@@ -224,7 +239,7 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    const updates=await db.batch([
     db.prepare('INSERT OR IGNORE INTO identity_email_budget(day,reserved_count) VALUES(?,0)').bind(day),
     db.prepare('INSERT OR IGNORE INTO identity_device_budget(day,count) VALUES(?,0)').bind(day),
-    db.prepare("INSERT INTO identity_device_enrollment(session_id,user_id,challenge_id,email,code_hash,created_ms,expires_ms,attempts,state,day,daily_count) SELECT ?,?,?,?,?,?,?,0,'reserved',?,1 WHERE (SELECT reserved_count FROM identity_email_budget WHERE day=?)<200 AND (SELECT count FROM identity_device_budget WHERE day=?)<100 ON CONFLICT(session_id) DO UPDATE SET challenge_id=excluded.challenge_id,email=excluded.email,code_hash=excluded.code_hash,created_ms=excluded.created_ms,expires_ms=excluded.expires_ms,attempts=0,state='reserved',day=excluded.day,daily_count=CASE WHEN identity_device_enrollment.day=excluded.day THEN identity_device_enrollment.daily_count+1 ELSE 1 END WHERE identity_device_enrollment.created_ms<=? AND (identity_device_enrollment.day<>excluded.day OR identity_device_enrollment.daily_count<3) AND (SELECT reserved_count FROM identity_email_budget WHERE day=excluded.day)<200 AND (SELECT count FROM identity_device_budget WHERE day=excluded.day)<100").bind(sid,uid,id,email,hash,t,t+ENROLL_TTL,day,day,day,t-60000),
+    db.prepare("INSERT INTO identity_device_enrollment(session_id,user_id,challenge_id,email,code_hash,created_ms,expires_ms,attempts,state,day,daily_count) SELECT ?,?,?,?,?,?,?,0,'reserved',?,1 WHERE (SELECT reserved_count FROM identity_email_budget WHERE day=?)<200 AND (SELECT count FROM identity_device_budget WHERE day=?)<100 AND NOT EXISTS(SELECT 1 FROM identity_signin_policy WHERE user_id=?) ON CONFLICT(session_id) DO UPDATE SET challenge_id=excluded.challenge_id,email=excluded.email,code_hash=excluded.code_hash,created_ms=excluded.created_ms,expires_ms=excluded.expires_ms,attempts=0,state='reserved',day=excluded.day,daily_count=CASE WHEN identity_device_enrollment.day=excluded.day THEN identity_device_enrollment.daily_count+1 ELSE 1 END WHERE identity_device_enrollment.created_ms<=? AND (identity_device_enrollment.day<>excluded.day OR identity_device_enrollment.daily_count<3) AND (SELECT reserved_count FROM identity_email_budget WHERE day=excluded.day)<200 AND (SELECT count FROM identity_device_budget WHERE day=excluded.day)<100").bind(sid,uid,id,email,hash,t,t+ENROLL_TTL,day,day,day,uid,t-60000),
     db.prepare("UPDATE identity_email_budget SET reserved_count=reserved_count+1 WHERE day=? AND EXISTS(SELECT 1 FROM identity_device_enrollment WHERE session_id=? AND challenge_id=? AND state='reserved')").bind(day,sid,id),
     db.prepare("UPDATE identity_device_budget SET count=count+1 WHERE day=? AND EXISTS(SELECT 1 FROM identity_device_enrollment WHERE session_id=? AND challenge_id=? AND state='reserved')").bind(day,sid,id)
    ]);
@@ -245,7 +260,7 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
   // Match and consume same-session proof; enrollment and policy atomic.
   const nonce=rand();
   const result=await db.batch([
-   db.prepare("UPDATE identity_device_enrollment SET state='consumed',consumed_nonce=? WHERE session_id=? AND user_id=? AND challenge_id=? AND email=? AND state='sent' AND attempts<5 AND expires_ms>? AND code_hash=?").bind(nonce,sid,uid,row.challenge_id,email,t,submitted),
+   db.prepare("UPDATE identity_device_enrollment SET state='consumed',consumed_nonce=? WHERE session_id=? AND user_id=? AND challenge_id=? AND email=? AND state='sent' AND attempts<5 AND expires_ms>? AND code_hash=? AND NOT EXISTS(SELECT 1 FROM identity_signin_policy WHERE user_id=?)").bind(nonce,sid,uid,row.challenge_id,email,t,submitted,uid),
    db.prepare("INSERT OR IGNORE INTO identity_trusted_session(session_id,user_id,created_ms) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM identity_device_enrollment WHERE session_id=? AND consumed_nonce=?)").bind(sid,uid,t,sid,nonce),
    db.prepare("INSERT OR IGNORE INTO identity_signin_policy(user_id,enrolled_ms) SELECT ?,? WHERE EXISTS(SELECT 1 FROM identity_device_enrollment WHERE session_id=? AND consumed_nonce=?)").bind(uid,t,sid,nonce),
    db.prepare("DELETE FROM session WHERE userId=? AND id<>? AND NOT EXISTS(SELECT 1 FROM identity_trusted_session WHERE session_id=session.id) AND EXISTS(SELECT 1 FROM identity_device_enrollment WHERE session_id=? AND consumed_nonce=?)").bind(uid,sid,sid,nonce)
@@ -254,11 +269,12 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
   return json({ok:true,enrolled:true});
  }
  // Called only by the verified QR redemption endpoint after atomic proof
- // consumption. This ordinary signed session does not enroll the requester.
- async function issueQrSession(ctx,uid,epoch,kind='native'){
+ // consumption. Trust is additive only where the requester explicitly opts in.
+ async function issueQrSession(ctx,uid,epoch,kind='native',trustThisDevice=false){
   if(!configured||(await policy(uid))?.epoch!==epoch||!(kind==='native'?await nativeVerified(uid):kind==='legacy'?await legacyQrVerified(uid):false))return null;
   permittedUser=uid;permittedPurpose='signin';permittedEpoch=epoch;
-  return ctx.context.internalAdapter.createSession(uid,false);
+  const session=await ctx.context.internalAdapter.createSession(uid,false);
+  return session?{session,trustResult:trustThisDevice?await addProvenTrust(uid,session.id,epoch):{}}:null;
  }
  return {plugin,beforeSession,handle,issueQrSession};
 }

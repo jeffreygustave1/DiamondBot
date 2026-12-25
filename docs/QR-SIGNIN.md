@@ -33,3 +33,5 @@ Dedicated edge throttling before DB/identity lookup; durable global 5000 QR acti
 
 
 Existing email-verified legacy members can additionally use explicitly enrolled QR passkeys once [legacy QR enrollment](LEGACY-QR-PASSKEY.md) is reviewed and enabled. This preserves their existing account identities.
+
+Requester may additionally consent to additive trust with optional boolean `trustThisDevice` at redemption (default false); at ten live trusted sessions the signed-in member remains ordinary and no existing trust is removed. See trusted-signin-staged.md.
