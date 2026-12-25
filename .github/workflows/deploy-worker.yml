@@ -21,6 +21,11 @@ on:
         required: false
         default: ""
         type: string
+      id_recovery:
+        description: "Optional: type ID-RECOVERY to activate verified-contact DIAMOND ID reminders (not password reset)"
+        required: false
+        default: ""
+        type: string
       trusted_signin:
         description: "Optional: type TRUSTED to enable reviewed opt-in trusted-device sign-in"
         required: false
@@ -175,6 +180,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: printf '%s' '1' | npx wrangler secret put DIAMOND_PASSWORD_RECOVERY_ENABLED --config worker/wrangler.toml
+
+      - name: Enable verified-contact DIAMOND ID reminders (explicit activation only)
+        if: ${{ inputs.id_recovery == 'ID-RECOVERY' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: printf '%s' '1' | npx wrangler secret put DIAMOND_ID_RECOVERY_ENABLED --config worker/wrangler.toml
 
       - name: Install trusted-device feature secrets (explicit activation only)
         if: ${{ inputs.trusted_signin == 'TRUSTED' }}

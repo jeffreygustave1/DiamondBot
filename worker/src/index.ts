@@ -15,6 +15,7 @@ import { createTrustedSignIn } from './identity-trusted-signin.mjs';
 import { claimLegacyId } from './identity-claim.mjs';
 import { createBrevoVerificationSender, handleEmailVerification } from './identity-email-verification.mjs';
 import { createBrevoRecoverySender, handleIdentityRecovery } from './identity-recovery.mjs';
+import { createBrevoIdRecoverySender, handleIdRecovery } from './identity-id-recovery.mjs';
 import { handleProfilePhoto } from './identity-profile-photo.mjs';
 import { handleAccountSettings } from './identity-account-settings.mjs';
 import { createVerifiedEmailAliasLookup, createBrevoEmailAliasSender, handleEmailAlias } from './identity-email-alias.mjs';
@@ -58,6 +59,7 @@ interface Env {
   BREVO_API_KEY?: string;
   BREVO_VERIFICATION_FROM?: string;
   DIAMOND_PASSWORD_RECOVERY_ENABLED?: string;
+  DIAMOND_ID_RECOVERY_ENABLED?: string;
   RECOVERY_EDGE_LIMITER?: { limit(input: { key: string }): Promise<{ success: boolean }> };
 }
 
@@ -191,6 +193,13 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     try {
     const url = new URL(request.url);
+    if (url.pathname === '/api/identity/recovery/id/request' || url.pathname === '/api/identity/recovery/id/capability') {
+      const sender=env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1'?createBrevoIdRecoverySender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}):null;
+      const resolveEmailAlias=createVerifiedEmailAliasLookup({db:env.DB,enabled:env.DIAMOND_EMAIL_ALIAS_ENABLED==='1',secret:env.DIAMOND_EMAIL_ALIAS_SECRET});
+      return handleIdRecovery(request,{origin:env.APP_ORIGIN,db:env.DB,enabled:env.DIAMOND_ID_RECOVERY_ENABLED==='1',secret:env.DIAMOND_OTP_SECRET,send:sender,resolveEmailAlias,
+        edgeLimit:env.RECOVERY_EDGE_LIMITER?(key:string)=>env.RECOVERY_EDGE_LIMITER!.limit({key}):undefined,
+        ip:request.headers.get('cf-connecting-ip'),queue:typeof ctx?.waitUntil==='function'?(task:Promise<unknown>)=>ctx.waitUntil(task):undefined});
+    }
     if (url.pathname === '/api/watch/catalog' && request.method === 'GET') {
       return Response.json(getWatchCatalog(), { headers: { 'cache-control': 'public, max-age=300' } });
     }
