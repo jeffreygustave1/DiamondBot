@@ -26,7 +26,13 @@ function makeAssertion(options,{origin=cloud,rp='diamondcloud.pages.dev',uv=true
  const data=Buffer.concat([sha(rp),Buffer.from([uv?0x05:0x01]),count]);
  return {id:b64(id),rawId:b64(id),type:'public-key',response:{clientDataJSON:b64(client),authenticatorData:b64(data),signature:b64(sign('sha256',Buffer.concat([data,sha(client)]),key)),userHandle:null},clientExtensionResults:{}};
 }
-function wrap(native){const brand=new WeakSet();const stmt=(sql,values=[])=>{const s=native.prepare(sql),w={bind(...a){return stmt(sql,a)},first(){return s.get(...values)??null},all(){return {results:s.all(...values)}},run(){return {meta:{changes:Number(s.run(...values).changes)}}}};brand.add(w);return w};return {native,prepare:stmt,batch(stmts){assert.ok(stmts.every(s=>brand.has(s)));native.exec('BEGIN IMMEDIATE');try{const result=stmts.map(s=>s.run());native.exec('COMMIT');return result}catch(error){native.exec('ROLLBACK');throw error}}};}
+let managedRemoveCascadeCount=0;
+function wrap(native){const brand=new WeakSet();const stmt=(sql,values=[])=>{const s=native.prepare(sql),w={bind(...a){return stmt(sql,a)},first(){return s.get(...values)??null},all(){return {results:s.all(...values)}},run(){const managedDelete=sql.startsWith('DELETE FROM session WHERE id=? AND userId=? AND EXISTS(SELECT 1 FROM identity_managed_device_attempt');
+  const before=managedDelete?native.prepare('SELECT total_changes() AS n').get().n:0;
+  const result=s.run(...values);
+  const changes=managedDelete?native.prepare('SELECT total_changes() AS n').get().n-before:Number(result.changes);
+  if(managedDelete&&changes>1)managedRemoveCascadeCount++;
+  return {meta:{changes}}}};brand.add(w);return w};return {native,prepare:stmt,batch(stmts){assert.ok(stmts.every(s=>brand.has(s)));native.exec('BEGIN IMMEDIATE');try{const result=stmts.map(s=>s.run());native.exec('COMMIT');return result}catch(error){native.exec('ROLLBACK');throw error}}};}
 try{
  await symlink(join(root,'node_modules'),join(dir,'node_modules'),'dir');await mkdir(join(dir,'src'));
  for(const file of await readdir(join(root,'worker/src')))await writeFile(join(dir,'src',file),await readFile(join(root,'worker/src',file)));
@@ -201,6 +207,7 @@ try{
  assert.deepEqual((await post(managed+'/remove',l,{deviceId:cLegacy.id,currentPassword:password})).data,{ok:true});
  assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:legacyC.cookie})).data,null);
  assert.ok((await get(managed,l)).data.devices.every(d=>d.trusted));
+ assert.equal((await get(managed,l)).data.devices.length,2);
 
  assert.equal((await get("settings",l)).data.devices.length,2);
 

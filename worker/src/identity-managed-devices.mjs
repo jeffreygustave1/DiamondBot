@@ -129,7 +129,15 @@ export async function handleManagedDevices(request,{origin,db,getSession,passwor
    if(action==='/remove')statements.push(db.prepare('DELETE FROM session WHERE id=? AND userId=? AND '+claim).bind(target,uid,...args));
   }
   const results=await db.batch(statements);
-  if(results[0]?.meta?.changes!==1||action!=='/remove'&&(results[1]?.meta?.changes!==1||results[2]?.meta?.changes!==1)||action==='/remove'&&results.at(-1)?.meta?.changes!==1)return err('DEVICE_UNAVAILABLE',409);
+  if(results[0]?.meta?.changes!==1)return err('DEVICE_UNAVAILABLE',409);
+  if(action==='/remove'){
+   // D1 can count foreign-key cascades in statement meta.changes (trusted
+   // rows, sealed lock, token updates, etc.). A strictly scoped positive
+   // delete plus authoritative absence of this exact claimed owner session
+   // proves removal irrespective of the number of dependent rows affected.
+   const changes=results.at(-1)?.meta?.changes;
+   if(!Number.isSafeInteger(changes)||changes<1||await db.prepare('SELECT 1 AS ok FROM session WHERE id=? AND userId=?').bind(target,uid).first())return err('DEVICE_UNAVAILABLE',409);
+  }else if(results[1]?.meta?.changes!==1||results[2]?.meta?.changes!==1)return err('DEVICE_UNAVAILABLE',409);
   return json({ok:true});
  }catch{return err('DEVICES_UNAVAILABLE',503);}
 }
