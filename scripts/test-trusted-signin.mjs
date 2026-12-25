@@ -22,12 +22,12 @@ try{
  const {default:worker}=await import(bundle);
  sqlite=new DatabaseSync(join(dir,'identity.sqlite'));sqlite.exec('PRAGMA foreign_keys=ON');
  for(const file of (await readdir(join(root,'worker/migrations'))).filter(x=>x.endsWith('.sql')).sort())sqlite.exec(await readFile(join(root,'worker/migrations',file),'utf8'));
- const env={DB:wrap(sqlite),APP_ORIGIN:origin,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid'};
+ const env={DB:wrap(sqlite),APP_ORIGIN:origin,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid'};
  globalThis.fetch=async(input,init)=>{
   assert.equal(String(input),'https://api.brevo.com/v3/smtp/email');const data=JSON.parse(init.body),email=data.to[0].email;assert.match(email,/@example.invalid$/);codes.set(email,/verification code is (\d{6})\./.exec(data.textContent)[1]);return Response.json({messageId:'synthetic-only'},{status:201});
  };
  const call=async(path,{cookie='',body,expected=200,headers={}}={})=>{
-  const r=await worker.fetch(new Request(origin+path,{method:body===undefined?'GET':'POST',headers:{origin,cookie,...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})}),env);
+  const r=await worker.fetch(new Request(origin+path,{method:body===undefined?'GET':'POST',headers:{origin,cookie,'cf-connecting-ip':'192.0.2.20',...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})}),env);
   const text=await r.text();assert.equal(r.status,expected,path+': '+text.slice(0,300));let data;try{data=JSON.parse(text)}catch{data=text}
   return {data,cookies:r.headers.getSetCookie(),cookie:r.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')};
  };
@@ -76,13 +76,17 @@ try{
  await call('/api/auth/sign-in/username',{body:{username:alice.name,password},expected:403});
  await call('/api/auth/sign-in/email',{body:{email:alice.email,password},expected:403});
  await call('/api/identity/sign-in/start',{body:{identifier:alice.name,password:'wrong password'},expected:401});
- const pending=await call('/api/identity/sign-in/start',{body:{identifier:alice.name,password}});
+ const pending=await call('/api/identity/sign-in/start',{body:{identifier:alice.name+'@Diamond.com',password}});
  assert.equal(pending.data.challengeRequired,true);assert.ok(!pending.data.token);
  assert.match(pending.cookies.join('; '),/__Host-diamond-pending-signin=[a-f0-9]+.*HttpOnly/i);
  assert.match(pending.cookies.join('; '),/Secure/i);
  assert.equal((await call('/api/auth/get-session?disableCookieCache=true',{cookie:pending.cookie})).data,null);
  await call('/api/identity/sign-in-requests',{cookie:pending.cookie,expected:401});
  await call('/api/identity/sign-in-requests',{cookie:bob.cookie,expected:403});
+ assert.equal((await call('/api/identity/trusted-device',{cookie:alice.cookie})).data.signInPending,true);
+ await call('/api/identity/sign-in-requests',{cookie:alice.cookie,headers:{origin:'https://evil.invalid'},expected:403});
+ await call('/api/identity/sign-in-requests',{cookie:alice.cookie,headers:{'sec-fetch-site':'same-site'},expected:403});
+ await call('/api/identity/sign-in/confirm',{cookie:pending.cookie,body:{code:'000000'},headers:{origin:'https://evil.invalid'},expected:403});
  const requests=(await call('/api/identity/sign-in-requests',{cookie:alice.cookie})).data.requests;
  assert.equal(requests.length,1);const code=requests[0].code;assert.match(code,/^\d{6}$/);
  await call('/api/identity/sign-in/confirm',{body:{code},expected:400});
@@ -113,6 +117,44 @@ try{
  const deadSession=sqlite.prepare('SELECT session_id AS id FROM identity_trusted_session WHERE user_id=?').get(alice.userId).id;
  sqlite.prepare('UPDATE session SET expiresAt=? WHERE id=?').run(new Date(Date.now()-1000).toISOString(),deadSession);
  await call('/api/identity/sign-in/start',{body:{identifier:alice.name,password},expected:403});
+ // Loss recovery requires password, independently delivered existing verified
+ // backup code, and explicit completion; confirm does not authenticate.
+ const recovery=await call('/api/identity/trusted-device/recovery/start',{body:{identifier:alice.name,password}});
+ assert.equal(recovery.data.accepted,true);assert.match(recovery.cookie,/__Host-diamond-pending-recovery=/);
+ const recoveryCode=codes.get(alice.email);
+ await call('/api/identity/trusted-device/recovery/complete',{cookie:recovery.cookie,body:{},expected:400});
+ await call('/api/identity/trusted-device/recovery/confirm',{body:{code:recoveryCode},expected:400});
+ await call('/api/identity/trusted-device/recovery/confirm',{cookie:recovery.cookie,body:{code:recoveryCode==='000000'?'000001':'000000'},expected:400});
+ const approved=await call('/api/identity/trusted-device/recovery/confirm',{cookie:recovery.cookie,body:{code:recoveryCode}});
+ assert.equal(approved.data.recoveryApproved,true);assert.equal(approved.cookies.length,0);
+ assert.equal((await call('/api/auth/get-session?disableCookieCache=true',{cookie:recovery.cookie})).data,null);
+ const replacement=await call('/api/identity/trusted-device/recovery/complete',{cookie:recovery.cookie,body:{}});
+ assert.deepEqual(replacement.data,{ok:true,enrolled:true});
+ const restored=await call('/api/auth/get-session?disableCookieCache=true',{cookie:replacement.cookie});
+ assert.equal(restored.data.user.id,alice.userId);assert.equal((await call('/api/identity/trusted-device',{cookie:replacement.cookie})).data.enrolled,true);
+ assert.equal((await call('/api/auth/get-session?disableCookieCache=true',{cookie:done.cookie})).data,null);
+ assert.equal((await call('/api/auth/get-session?disableCookieCache=true',{cookie:alice.cookie})).data,null);
+ await call('/api/identity/trusted-device/recovery/confirm',{cookie:recovery.cookie,body:{code:recoveryCode},expected:400});
+ await call('/api/identity/trusted-device/recovery/complete',{cookie:recovery.cookie,body:{},expected:400});
+ assert.equal(sqlite.prepare('SELECT epoch FROM identity_signin_policy WHERE user_id=?').get(alice.userId).epoch,1);
+ const day=new Date().toISOString().slice(0,10);
+ assert.equal(sqlite.prepare('SELECT reserved_count FROM identity_email_budget WHERE day=?').get(day).reserved_count,4);
+ sqlite.prepare('UPDATE identity_email_budget SET reserved_count=200 WHERE day=?').run(day);
+ const prior=codes.get(bob.email);
+ await call('/api/identity/trusted-device/enroll/request',{cookie:bob.cookie,body:{},expected:429});
+ assert.equal(codes.get(bob.email),prior);
+ assert.equal((await call('/api/identity/sign-in-capability')).data.trustedSignInEnabled,true);
+ const originalLimiter=env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER;
+ env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER={limit:async()=>({success:false})};
+ await call('/api/identity/sign-in/start',{body:{identifier:alice.name,password},expected:429});
+ await call('/api/auth/diamond-sign-in/recovery/start',{body:{identifier:alice.name,password},expected:429});
+ env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER=null;
+ await call('/api/identity/sign-in-capability',{expected:503});
+ await call('/api/identity/sign-in/start',{body:{identifier:alice.name,password},expected:503});
+ env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER=originalLimiter;
+ env.DIAMOND_TRUSTED_SIGNIN_ENABLED='0';
+ assert.equal((await call('/api/identity/sign-in-capability')).data.trustedSignInEnabled,false);
+ env.DIAMOND_TRUSTED_SIGNIN_ENABLED='1';
  console.log('PASS: real Better Auth signup + backup verify + independent device enrollment + pending login + trusted-only code + fresh session + no bearer + revocation + replay protection.');
 }finally{globalThis.fetch=nativeFetch;sqlite?.close();await rm(dir,{recursive:true,force:true});}
 

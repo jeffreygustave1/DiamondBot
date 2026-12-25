@@ -21,6 +21,8 @@ interface Env {
   DIAMOND_OTP_SECRET?: string;
   DIAMOND_TRUSTED_SIGNIN_ENABLED?: string;
   DIAMOND_TRUSTED_SIGNIN_SECRET?: string;
+  // Configure a dedicated Workers Rate Limiting binding before opt-in rollout.
+  DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?: { limit(input:{key:string}):Promise<{success:boolean}> };
   BREVO_API_KEY?: string;
   BREVO_VERIFICATION_FROM?: string;
   DIAMOND_PASSWORD_RECOVERY_ENABLED?: string;
@@ -249,15 +251,43 @@ export default {
     const loungeResponse = await handleLoungeRoutes(request, env);
     if (loungeResponse) return loungeResponse;
 
+    // Throttle every staged identity path before account lookup or D1 reads,
+    // including direct plugin endpoints. No production binding = unavailable.
+    if(url.pathname==='/api/identity/sign-in-capability') {
+      const headers={'cache-control':'no-store'};
+      if(request.method!=='GET')return Response.json({error:'METHOD_NOT_ALLOWED'},{status:405,headers});
+      if(env.DIAMOND_TRUSTED_SIGNIN_ENABLED!=='1')return Response.json({trustedSignInEnabled:false},{headers});
+      if(typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET!=='string'||env.DIAMOND_TRUSTED_SIGNIN_SECRET.length<32||typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit!=='function')return Response.json({error:'VERIFICATION_UNAVAILABLE'},{status:503,headers});
+      return Response.json({trustedSignInEnabled:true},{headers});
+    }
+    const stagedIdentityPath = /^\/api\/identity\/(sign-in\/(start|confirm)|sign-in-requests|trusted-device(?:\/.*)?|device-(subscribe|unsubscribe))$/.test(url.pathname)
+      || /^\/api\/auth\/diamond-sign-in\//.test(url.pathname);
+    if(stagedIdentityPath && env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1') {
+      const ip=request.headers.get('cf-connecting-ip');
+      if(!ip || ip.length>64 || !env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER) return Response.json({error:'VERIFICATION_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      const limited=await env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER.limit({key:ip});
+      if(!limited.success) return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
+    }
     const trustedSignin = createTrustedSignIn({db:env.DB,origin:env.APP_ORIGIN,
       enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1',secret:env.DIAMOND_TRUSTED_SIGNIN_SECRET,
       send:env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1' ? createBrevoVerificationSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}) : null,
     });
     const auth = createAuth(env,trustedSignin);
+    const noStoreIdentity = async (r:Request) => {
+      const response=await auth.handler(r);
+      const headers=new Headers(response.headers);headers.set('cache-control','no-store');
+      return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+    };
+    if(/^\/api\/auth\/diamond-sign-in\//.test(url.pathname)) return noStoreIdentity(request);
+    if (/^\/api\/identity\/trusted-device\/recovery\/(start|confirm|complete)$/.test(url.pathname)) {
+      const forwarded=new URL(request.url);
+      forwarded.pathname=url.pathname.replace('/api/identity/trusted-device/recovery/','/api/auth/diamond-sign-in/recovery/');
+      return noStoreIdentity(new Request(forwarded,request));
+    }
     if (url.pathname === '/api/identity/sign-in/start' || url.pathname === '/api/identity/sign-in/confirm') {
       const forwarded = new URL(request.url);
       forwarded.pathname = url.pathname.replace('/api/identity/sign-in/', '/api/auth/diamond-sign-in/');
-      return auth.handler(new Request(forwarded,request));
+      return noStoreIdentity(new Request(forwarded,request));
     }
     if (['/api/identity/trusted-device','/api/identity/sign-in-requests','/api/identity/trusted-device/enroll/request','/api/identity/trusted-device/enroll/confirm','/api/identity/device-subscribe','/api/identity/device-unsubscribe'].includes(url.pathname)) {
       return trustedSignin.handle(request,()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}));
