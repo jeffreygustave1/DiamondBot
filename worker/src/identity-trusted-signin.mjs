@@ -23,7 +23,7 @@ async function readBody(request,limit){
  const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));if(!value||typeof value!=='object'||Array.isArray(value))throw Error();return value;
 }
 const cookieOptions={secure:true,httpOnly:true,sameSite:'strict',path:'/',maxAge:300};
-export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,nativeVerified=async()=>false,now=()=>Date.now()}){
+export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,nativeVerified=async()=>false,resolveEmailAlias=async()=>null,now=()=>Date.now()}){
  const verified=async u=>isVerified(u)||!!(u?.id&&await nativeVerified(u.id));
  const configured=enabled&&typeof secret==='string'&&secret.length>=32;
  let permittedUser=null,permittedPurpose='signin',permittedEpoch=null; // only this request's actual successful challenge can grant session creation.
@@ -50,12 +50,14 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
   if(!same(ctx.request,origin))fail('FORBIDDEN','FORBIDDEN');
   ctx.setHeader('Cache-Control','no-store');
  };
- const credentialFor=async(ctx,identifier,password)=>{
+ const credentialFor=async(ctx,identifier,password,allowAlias=false)=>{
    const input=identifier.trim().toLowerCase();
    const ident=/^[a-z0-9._-]{3,32}@diamond\.com$/.test(input)?input.slice(0,-12):input;
    const rateKey=await mac(secret,'rate-identifier',ident);
    if(!await budget('global',200)||!await budget(rateKey,8))fail('TRY_LATER','TOO_MANY_REQUESTS');
-   const user=await ctx.context.adapter.findOne({model:'user',where:[{field:ident.includes('@')?'email':'username',value:ident}]});
+   let user=await ctx.context.adapter.findOne({model:'user',where:[{field:ident.includes('@')?'email':'username',value:ident}]});
+   if(!user&&allowAlias&&ident.includes('@')){const aliasId=await resolveEmailAlias(ident);if(aliasId)user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:aliasId}]});}
+   if(user&&!await budget(await mac(secret,'credential-account-rate',user.id),8))fail('TRY_LATER','TOO_MANY_REQUESTS');
    const account=user?await ctx.context.internalAdapter.findCredentialAccount(user.id):null;
    if(!account?.password){await ctx.context.password.hash(password);fail('INVALID_CREDENTIALS','UNAUTHORIZED');}
    if(!await ctx.context.password.verify({hash:account.password,password}))fail('INVALID_CREDENTIALS','UNAUTHORIZED');
@@ -77,7 +79,7 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    safeRequest(ctx);
    await db.prepare('DELETE FROM identity_signin_budget WHERE rowid IN (SELECT rowid FROM identity_signin_budget WHERE window<? LIMIT 200)').bind(Math.floor(now()/60000)-10).run();
    await db.prepare('DELETE FROM identity_session_grant WHERE expires_ms<=?').bind(now()).run();
-   const {user,account}=await credentialFor(ctx,ctx.body.identifier,ctx.body.password);
+   const {user,account}=await credentialFor(ctx,ctx.body.identifier,ctx.body.password,true);
    const activePolicy=await policy(user.id);
    if(typeof user.email==='string'&&/@identity\.diamond\.invalid$/i.test(user.email)&&!await nativeVerified(user.id))fail('NATIVE_SETUP_REQUIRED','FORBIDDEN');
    if(!await verified(user)||!activePolicy)fail('STANDARD_SIGN_IN_REQUIRED','FORBIDDEN');

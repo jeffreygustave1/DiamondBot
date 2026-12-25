@@ -51,6 +51,9 @@ jobs:
       - name: Verify owner account settings and password step-up
         run: node --experimental-sqlite scripts/test-account-settings.mjs
 
+      - name: Verify optional linked email alias and collision protections
+        run: node --experimental-sqlite scripts/test-email-alias.mjs
+
       - name: Apply database migrations to an isolated local D1 database
         run: npx wrangler d1 migrations apply diamond-bot-db --local --config worker/wrangler.toml --persist-to /tmp/diamondbot-d1 --force
 

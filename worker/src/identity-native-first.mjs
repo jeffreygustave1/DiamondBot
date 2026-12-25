@@ -45,7 +45,7 @@ function networkKey(ip){
  // Temporary IPv6 interface IDs share one /64 budget.
  return 'ipv6:'+groups.slice(0,4).map(h=>parseInt(h,16).toString(16)).join(':');
 }
-export function createNativeFirst({db,enabled=false,onboardingEnabled=false,secret,authOrigin,now=()=>Date.now()}){
+export function createNativeFirst({db,enabled=false,onboardingEnabled=false,secret,authOrigin,resolveEmailAlias=async()=>null,now=()=>Date.now()}){
  const configured=enabled&&typeof secret==='string'&&secret.length>=32;
  let permitEmail=null,permitNativeUser=null,permitNativePurpose=null,permitNativeEpoch=null,permitNativeCredential=null;
  // Only internal native signup may create an account in the reserved namespace.
@@ -256,7 +256,9 @@ export function createNativeFirst({db,enabled=false,onboardingEnabled=false,secr
   const ident=normalize(identifier);
   if(!await rate('native-credential-global',100)||!await rate(await mac(secret,'native-credential-rate',ident),8))fail('TRY_LATER','TOO_MANY_REQUESTS');
   await db.prepare('DELETE FROM identity_native_rate WHERE rowid IN (SELECT rowid FROM identity_native_rate WHERE window<? LIMIT 200)').bind(Math.floor(now()/60000)-10).run();
-  const user=await ctx.context.adapter.findOne({model:'user',where:[{field:'username',value:ident}]});
+  let user=await ctx.context.adapter.findOne({model:'user',where:[{field:'username',value:ident}]});
+  if(!user&&ident.includes('@')){const aliasId=await resolveEmailAlias(ident);if(aliasId)user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:aliasId}]});}
+  if(user&&!await rate(await mac(secret,'native-credential-account',user.id),8))fail('TRY_LATER','TOO_MANY_REQUESTS');
   const account=user?await ctx.context.internalAdapter.findCredentialAccount(user.id):null;
   if(!account?.password){await ctx.context.password.hash(password);fail('INVALID_CREDENTIALS','UNAUTHORIZED');}
   if(!await ctx.context.password.verify({hash:account.password,password})||!nativePlaceholder(user.email)||!await nativeVerified(user.id))fail('INVALID_CREDENTIALS','UNAUTHORIZED');

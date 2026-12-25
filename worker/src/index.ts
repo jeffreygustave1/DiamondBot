@@ -15,6 +15,7 @@ import { createBrevoVerificationSender, handleEmailVerification } from './identi
 import { createBrevoRecoverySender, handleIdentityRecovery } from './identity-recovery.mjs';
 import { handleProfilePhoto } from './identity-profile-photo.mjs';
 import { handleAccountSettings } from './identity-account-settings.mjs';
+import { createVerifiedEmailAliasLookup, createBrevoEmailAliasSender, handleEmailAlias } from './identity-email-alias.mjs';
 
 interface Env {
   DB: D1Database;
@@ -31,6 +32,8 @@ interface Env {
   DIAMOND_ACCOUNT_SETTINGS_ENABLED?: string;
   DIAMOND_ACCOUNT_SETTINGS_SECRET?: string;
   DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER?: {limit(input:{key:string}):Promise<{success:boolean}>};
+  DIAMOND_EMAIL_ALIAS_ENABLED?: string;
+  DIAMOND_EMAIL_ALIAS_SECRET?: string;
   DIAMOND_TRUSTED_SIGNIN_ENABLED?: string;
   DIAMOND_TRUSTED_SIGNIN_SECRET?: string;
   DIAMOND_NATIVE_FIRST_ENABLED?: string;
@@ -333,13 +336,14 @@ export default {
       const lane=request.method==='GET'?'read':'write';
       if(!(await env.DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER.limit({key:ip+':'+lane})).success)return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
-    const nativeFirst=createNativeFirst({db:env.DB,onboardingEnabled:env.DIAMOND_NATIVE_ONBOARDING_ENABLED==='1',enabled:env.DIAMOND_NATIVE_FIRST_ENABLED==='1'&&env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1'&&typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET==='string'&&env.DIAMOND_TRUSTED_SIGNIN_SECRET.length>=32&&typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit==='function',secret:env.DIAMOND_NATIVE_FIRST_SECRET,authOrigin:env.APP_ORIGIN});
+    const resolveEmailAlias=createVerifiedEmailAliasLookup({db:env.DB,enabled:env.DIAMOND_EMAIL_ALIAS_ENABLED==='1',secret:env.DIAMOND_EMAIL_ALIAS_SECRET});
+    const nativeFirst=createNativeFirst({db:env.DB,resolveEmailAlias,onboardingEnabled:env.DIAMOND_NATIVE_ONBOARDING_ENABLED==='1',enabled:env.DIAMOND_NATIVE_FIRST_ENABLED==='1'&&env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1'&&typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET==='string'&&env.DIAMOND_TRUSTED_SIGNIN_SECRET.length>=32&&typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit==='function',secret:env.DIAMOND_NATIVE_FIRST_SECRET,authOrigin:env.APP_ORIGIN});
     const trustedPush = createTrustedSigninPush({db:env.DB,nativeEnabled:env.DIAMOND_NATIVE_FIRST_ENABLED==='1',
       enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1' && env.DIAMOND_TRUSTED_PUSH_ENABLED==='1',
       vapidPrivateJwk:env.DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK,
       vapidSubject:env.DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT,
     });
-    const trustedSignin = createTrustedSignIn({nativeVerified:nativeFirst.nativeVerified,push:trustedPush,queue:typeof ctx?.waitUntil==='function' ? (task:Promise<unknown>)=>ctx.waitUntil(task) : undefined,db:env.DB,origin:env.APP_ORIGIN,
+    const trustedSignin = createTrustedSignIn({resolveEmailAlias,nativeVerified:nativeFirst.nativeVerified,push:trustedPush,queue:typeof ctx?.waitUntil==='function' ? (task:Promise<unknown>)=>ctx.waitUntil(task) : undefined,db:env.DB,origin:env.APP_ORIGIN,
       enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1',secret:env.DIAMOND_TRUSTED_SIGNIN_SECRET,
       send:env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1' ? createBrevoVerificationSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}) : null,
     });
@@ -363,6 +367,12 @@ export default {
     if(request.headers.get('cookie')?.includes('better-auth.session_token=')) {
       const ordinary=await auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}});
       if(nativePlaceholder(ordinary?.user?.email)&&!await nativeFirst.nativeVerified(ordinary.user.id))return Response.json({error:'NATIVE_DEVICE_PROOF_REQUIRED'},{status:403,headers:{'cache-control':'no-store'}});
+    }
+    if (url.pathname === '/api/identity/account/email' || url.pathname.startsWith('/api/identity/account/email/')) {
+      const authContext=await auth.$context;
+      return handleEmailAlias(request,{origin:env.APP_ORIGIN,db:env.DB,enabled:env.DIAMOND_EMAIL_ALIAS_ENABLED==='1',secret:env.DIAMOND_EMAIL_ALIAS_SECRET,
+        send:env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1'?createBrevoEmailAliasSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}):null,
+        getSession:()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}),password:authContext.password,nativeVerified:nativeFirst.nativeVerified});
     }
     if (url.pathname.startsWith('/api/identity/account/')) {
       const authContext=await auth.$context;
