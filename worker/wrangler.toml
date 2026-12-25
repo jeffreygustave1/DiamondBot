@@ -58,3 +58,11 @@ namespace_id = "2026122504"
   [ratelimits.simple]
   limit = 60
   period = 60
+
+# Dedicated account-settings throttle before identity DB access.
+[[ratelimits]]
+name = "DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER"
+namespace_id = "2026122505"
+  [ratelimits.simple]
+  limit = 40
+  period = 60

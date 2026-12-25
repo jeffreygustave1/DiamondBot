@@ -48,6 +48,9 @@ jobs:
       - name: Apply Mail migrations to separate isolated D1 database
         run: npx wrangler d1 migrations apply diamondmail-internal --local --config worker/wrangler.toml --persist-to /tmp/diamondmail-d1 --force
 
+      - name: Verify owner account settings and password step-up
+        run: node --experimental-sqlite scripts/test-account-settings.mjs
+
       - name: Apply database migrations to an isolated local D1 database
         run: npx wrangler d1 migrations apply diamond-bot-db --local --config worker/wrangler.toml --persist-to /tmp/diamondbot-d1 --force
 

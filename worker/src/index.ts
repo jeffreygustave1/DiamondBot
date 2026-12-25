@@ -14,6 +14,7 @@ import { claimLegacyId } from './identity-claim.mjs';
 import { createBrevoVerificationSender, handleEmailVerification } from './identity-email-verification.mjs';
 import { createBrevoRecoverySender, handleIdentityRecovery } from './identity-recovery.mjs';
 import { handleProfilePhoto } from './identity-profile-photo.mjs';
+import { handleAccountSettings } from './identity-account-settings.mjs';
 
 interface Env {
   DB: D1Database;
@@ -27,6 +28,9 @@ interface Env {
   DISCORD_PUBLIC_KEY?: string;
   DIAMOND_EMAIL_VERIFICATION_ENABLED?: string;
   DIAMOND_OTP_SECRET?: string;
+  DIAMOND_ACCOUNT_SETTINGS_ENABLED?: string;
+  DIAMOND_ACCOUNT_SETTINGS_SECRET?: string;
+  DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER?: {limit(input:{key:string}):Promise<{success:boolean}>};
   DIAMOND_TRUSTED_SIGNIN_ENABLED?: string;
   DIAMOND_TRUSTED_SIGNIN_SECRET?: string;
   DIAMOND_NATIVE_FIRST_ENABLED?: string;
@@ -85,7 +89,7 @@ function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSign
       },
     },
     trustedOrigins: [env.APP_ORIGIN, ...(env.DIAMOND_NATIVE_FIRST_ENABLED==='1'?['https://diamondcloud.pages.dev']:[]), 'https://diamondchat.pages.dev', 'https://diamondsite.pages.dev', 'https://diamond-lounge.pages.dev', 'https://diamondlux.pages.dev'],
-    disabledPaths: ['/token'],
+    disabledPaths: ['/token','/change-password','/set-password'],
     plugins: [
       trustedSignin.plugin,
       nativeFirst.plugin,
@@ -322,6 +326,12 @@ export default {
       if(!ip||ip.length>64)return Response.json({error:'MAIL_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
       if(!(await env.DIAMOND_MAIL_EDGE_LIMITER.limit({key:ip})).success)return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
+    if(url.pathname.startsWith('/api/identity/account/')&&env.DIAMOND_ACCOUNT_SETTINGS_ENABLED==='1'){
+      const ip=request.headers.get('cf-connecting-ip');
+      if(!ip||ip.length>64||typeof env.DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER?.limit!=='function')return Response.json({error:'ACCOUNT_SETTINGS_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      const lane=request.method==='GET'?'read':'write';
+      if(!(await env.DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER.limit({key:ip+':'+lane})).success)return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
+    }
     const nativeFirst=createNativeFirst({db:env.DB,enabled:env.DIAMOND_NATIVE_FIRST_ENABLED==='1'&&env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1'&&typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET==='string'&&env.DIAMOND_TRUSTED_SIGNIN_SECRET.length>=32&&typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit==='function',secret:env.DIAMOND_NATIVE_FIRST_SECRET,authOrigin:env.APP_ORIGIN});
     const trustedPush = createTrustedSigninPush({db:env.DB,nativeEnabled:env.DIAMOND_NATIVE_FIRST_ENABLED==='1',
       enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1' && env.DIAMOND_TRUSTED_PUSH_ENABLED==='1',
@@ -352,6 +362,11 @@ export default {
     if(request.headers.get('cookie')?.includes('better-auth.session_token=')) {
       const ordinary=await auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}});
       if(nativePlaceholder(ordinary?.user?.email)&&!await nativeFirst.nativeVerified(ordinary.user.id))return Response.json({error:'NATIVE_DEVICE_PROOF_REQUIRED'},{status:403,headers:{'cache-control':'no-store'}});
+    }
+    if (url.pathname.startsWith('/api/identity/account/')) {
+      const authContext=await auth.$context;
+      return handleAccountSettings(request,{origin:env.APP_ORIGIN,db:env.DB,enabled:env.DIAMOND_ACCOUNT_SETTINGS_ENABLED==="1",secret:env.DIAMOND_ACCOUNT_SETTINGS_SECRET,
+        getSession:()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}),password:authContext.password,nativeVerified:nativeFirst.nativeVerified});
     }
     if (url.pathname === '/api/identity/profile-photo') {
       return handleProfilePhoto(request, { origin: env.APP_ORIGIN, db: env.DB,
