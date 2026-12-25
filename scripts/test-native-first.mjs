@@ -93,6 +93,9 @@ try{
  assert.equal(rejectedBare.code,'FULL_DIAMOND_ID_REQUIRED');
  const rejectedResume=(await call(route+'resume',{body:{identifier:'nativefixture',password},expected:400})).data;
  assert.equal(rejectedResume.code,'FULL_DIAMOND_ID_REQUIRED');
+ for(const suffix of ["@diamond.com","@DIAMOND.COM","@Diamond.Com","@dIaMoNd.CoM"]){
+  const wrong=await call(route+'resume',{body:{identifier:'nativefixture'+suffix,password},expected:400});assert.equal(wrong.data.code,'FULL_DIAMOND_ID_REQUIRED');assert.equal(wrong.cookie,'');
+ }
  const pendingSignin=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'nativefixture@Diamond.com',password},expected:403});
  assert.equal(pendingSignin.data.code,'NATIVE_SETUP_REQUIRED');
  // Cancel and resume same immutable account with the original password.
@@ -188,7 +191,10 @@ try{
  sqlite.prepare("UPDATE session SET expiresAt=? WHERE id IN (SELECT session_id FROM identity_trusted_session WHERE user_id=?)").run(new Date(Date.now()-1000).toISOString(),row.id);
  const noDevice=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'nativefixture@Diamond.com',password},expected:403});assert.equal(noDevice.data.code,'NATIVE_PASSKEY_REQUIRED');
  assert.equal((await call(route+'return/start',{body:{identifier:'nativefixture',password},expected:400})).data.code,'FULL_DIAMOND_ID_REQUIRED');
- const passkeyStart=await call(route+'return/start',{body:{identifier:'NATIVEFIXTURE@dIaMoNd.CoM',password}});
+ for(const suffix of ["@diamond.com","@DIAMOND.COM","@Diamond.Com","@dIaMoNd.CoM"]){
+  const wrong=await call(route+'return/start',{body:{identifier:'nativefixture'+suffix,password},expected:400});assert.equal(wrong.data.code,'FULL_DIAMOND_ID_REQUIRED');assert.equal(wrong.cookie,'');
+ }
+ const passkeyStart=await call(route+'return/start',{body:{identifier:'NATIVEFIXTURE@Diamond.com',password}});
  const returnedByPasskey=await call(route+'return/verify',{cookie:passkeyStart.cookie,body:makeAssertion(passkeyStart.data.options,{counter:2})});
  assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:returnedByPasskey.cookie})).data.user.id,row.id);
  // Offline recovery is independently password + one-time code + new passkey
@@ -196,6 +202,9 @@ try{
  const recoveryCode=activated.data.recoveryCodes[0];
  assert.ok(!JSON.stringify(sqlite.prepare('SELECT * FROM identity_native_recovery_code').all()).includes(recoveryCode));
  assert.equal((await call(route+'recovery/start',{body:{identifier:'nativefixture',password,recoveryCode},expected:400})).data.code,'FULL_DIAMOND_ID_REQUIRED');
+ for(const suffix of ["@diamond.com","@DIAMOND.COM","@Diamond.Com","@dIaMoNd.CoM"]){
+  const wrong=await call(route+'recovery/start',{body:{identifier:'nativefixture'+suffix,password,recoveryCode},expected:400});assert.equal(wrong.data.code,'FULL_DIAMOND_ID_REQUIRED');assert.equal(wrong.cookie,'');
+ }
  const recovery=await call(route+'recovery/start',{body:{identifier:'nativefixture@Diamond.com',password,recoveryCode}});
  assert.ok(recovery.cookie.includes('__Host-diamond-native-recovery='));
  assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:recovery.cookie})).data,null);

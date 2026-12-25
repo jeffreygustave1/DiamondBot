@@ -28,7 +28,7 @@ try{
  const endpoint='https://web.push.apple.com/SYNTHETIC-ONLY-TRUSTED';
  const subscription={endpoint,expirationTime:null,keys:{p256dh:browserPublic.toString('base64url'),auth:browserAuth.toString('base64url')}};
  let pushCalls=0;const queued=[];
- const env={DB:wrap(sqlite),APP_ORIGIN:origin,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_FULL_ID_REQUIRED:'1',DIAMOND_OAUTH_REQUIRE_VERIFIED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(privateJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:origin,DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid'};
+ const env={DB:wrap(sqlite),APP_ORIGIN:origin,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_FULL_ID_REQUIRED:'1',DIAMOND_BACKUP_SIGNIN_ENABLED:'1',DIAMOND_OAUTH_REQUIRE_VERIFIED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(privateJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:origin,DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid'};
  globalThis.fetch=async(input,init)=>{
   if(String(input)===endpoint){
    pushCalls++;assert.equal(init.method,'POST');assert.equal(init.redirect,'manual');assert.equal(init.credentials,'omit');
@@ -42,7 +42,7 @@ try{
    return new Response(null,{status:201});
   }
   assert.equal(String(input),'https://api.brevo.com/v3/smtp/email');
-  assert.equal(init.redirect,'manual');const data=JSON.parse(init.body),email=data.to[0].email;assert.match(email,/@example.invalid$/);codes.set(email,/verification code is (\d{6})\./.exec(data.textContent)[1]);return Response.json({messageId:'synthetic-only'},{status:201});
+  assert.equal(init.redirect,'manual');const data=JSON.parse(init.body),email=data.to[0].email;assert.match(email,/@example.invalid$/);codes.set(email,/(?:verification|backup sign-in) code is (\d{6})\./.exec(data.textContent)[1]);return Response.json({messageId:'synthetic-only'},{status:201});
  };
  const call=async(path,{cookie='',body,expected=200,headers={}}={})=>{
   const r=await worker.fetch(new Request(origin+path,{method:body===undefined?'GET':'POST',headers:{origin,cookie,'cf-connecting-ip':'192.0.2.20',...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})}),env,{waitUntil(task){queued.push(task);}});
@@ -88,11 +88,16 @@ try{
  const rejected=(await call('/api/auth/sign-in/username',{body:{username:alice.name,password},expected:400})).data;
  assert.equal(rejected.code,'FULL_DIAMOND_ID_REQUIRED');
  assert.equal((await call('/api/auth/sign-in/email',{body:{email:alice.name,password},expected:400})).data.code,'FULL_DIAMOND_ID_REQUIRED');
+ for(const suffix of ["@diamond.com","@DIAMOND.COM","@Diamond.Com","@dIaMoNd.CoM"]){
+  for(const [path,field] of [['/api/auth/sign-in/username','username'],['/api/auth/sign-in/email','email']]){
+   const wrong=await call(path,{body:{[field]:alice.name+suffix,password},expected:400});assert.equal(wrong.data.code,'FULL_DIAMOND_ID_REQUIRED');assert.equal(wrong.cookie,'');
+  }
+ }
  const directEmail=(await call('/api/auth/sign-in/email',{body:{email:alice.email,password}})).data;
  assert.equal(directEmail.user.id,alice.userId);
- const directFull=(await call('/api/auth/sign-in/email',{body:{email:alice.name.toUpperCase()+'@dIaMoNd.CoM',password}})).data;
+ const directFull=(await call('/api/auth/sign-in/email',{body:{email:alice.name.toUpperCase()+'@Diamond.com',password}})).data;
  assert.equal(directFull.user.id,alice.userId);
- const old=(await call('/api/auth/sign-in/username',{body:{username:alice.name.toUpperCase()+"@DiAmOnD.CoM",password}})).cookie;
+ const old=(await call('/api/auth/sign-in/username',{body:{username:alice.name.toUpperCase()+"@Diamond.com",password}})).cookie;
  await call('/api/identity/trusted-device',{cookie:alice.cookie});
  await call('/api/identity/sign-in-requests',{cookie:alice.cookie,expected:403});
  await call('/api/identity/trusted-device/enroll/request',{cookie:alice.cookie,body:{}});
@@ -114,6 +119,11 @@ try{
  await call('/api/auth/sign-in/username',{body:{username:alice.name+"@Diamond.com",password},expected:403});
  await call('/api/auth/sign-in/email',{body:{email:alice.email,password},expected:403});
  assert.equal((await call('/api/identity/sign-in/start',{body:{identifier:alice.name,password},expected:400})).data.code,'FULL_DIAMOND_ID_REQUIRED');
+ for(const suffix of ["@diamond.com","@DIAMOND.COM","@Diamond.Com","@dIaMoNd.CoM"]){
+  for(const path of ['/api/identity/sign-in/start','/api/identity/sign-in/backup/start','/api/identity/trusted-device/recovery/start']){
+   const wrong=await call(path,{body:{identifier:alice.name+suffix,password},expected:400});assert.equal(wrong.data.code,'FULL_DIAMOND_ID_REQUIRED');assert.equal(wrong.cookie,'');
+  }
+ }
  await call('/api/identity/sign-in/start',{body:{identifier:alice.name+"@Diamond.com",password:'wrong password'},expected:401});
  const pending=await call('/api/identity/sign-in/start',{body:{identifier:alice.name+'@Diamond.com',password}});
  assert.equal(pushCalls,1);
@@ -137,6 +147,15 @@ try{
  assert.ok(pendingOAuth.location&&new URL(pendingOAuth.location,origin).pathname==='/sign-in');
  const active=await call('/api/auth/get-session?disableCookieCache=true',{cookie:done.cookie});
  assert.equal(active.data.user.id,alice.userId);
+ // External verified email stays case-insensitive and authenticates the same
+ // existing account via the genuine, non-destructive backup challenge.
+ const backup=await call('/api/identity/sign-in/backup/start',{body:{identifier:alice.email.toUpperCase(),password}});
+ assert.equal(backup.data.accepted,true);assert.match(backup.cookie,/__Host-diamond-pending-backup-signin=/);
+ const backupDone=await call('/api/identity/sign-in/backup/confirm',{cookie:backup.cookie,body:{code:codes.get(alice.email)}});
+ assert.equal((await call('/api/auth/get-session?disableCookieCache=true',{cookie:backupDone.cookie})).data.user.id,alice.userId);
+ assert.equal((await call('/api/identity/trusted-device',{cookie:backupDone.cookie})).data.enrolled,false);
+ assert.equal((await call('/api/identity/trusted-device',{cookie:alice.cookie})).data.enrolled,true);
+
  const finishedOAuth=await authorization(done.cookie);
  assert.ok(finishedOAuth.location&&new URL(finishedOAuth.location,origin).pathname==='/consent');
  const consentQuery=new URL(finishedOAuth.location,origin).searchParams;
@@ -183,7 +202,7 @@ try{
  await call('/api/identity/trusted-device/recovery/complete',{cookie:recovery.cookie,body:{},expected:400});
  assert.equal(sqlite.prepare('SELECT epoch FROM identity_signin_policy WHERE user_id=?').get(alice.userId).epoch,1);
  const day=new Date().toISOString().slice(0,10);
- assert.equal(sqlite.prepare('SELECT reserved_count FROM identity_email_budget WHERE day=?').get(day).reserved_count,4);
+ assert.equal(sqlite.prepare('SELECT reserved_count FROM identity_email_budget WHERE day=?').get(day).reserved_count,5);
  sqlite.prepare('UPDATE identity_email_budget SET reserved_count=200 WHERE day=?').run(day);
  const prior=codes.get(bob.email);
  await call('/api/identity/trusted-device/enroll/request',{cookie:bob.cookie,body:{},expected:429});
