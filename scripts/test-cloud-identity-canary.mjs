@@ -14,6 +14,7 @@ const discovery=await requireStatus(await req("/api/auth/.well-known/openid-conf
 assert.equal(discovery.issuer,issuer);assert.equal(new URL(discovery.authorization_endpoint).origin,base);assert.equal(new URL(discovery.token_endpoint).origin,base);assert.equal(new URL(discovery.jwks_uri).origin,base);assert.ok(discovery.scopes_supported.includes("openid"));assert.ok(!discovery.scopes_supported.includes("email"));
 const signup=await requireStatus(await req("/api/auth/sign-up/email",{method:"POST",body:{name:"Synthetic Cloud member",email,password,username,displayUsername:username}}),200,"Fixture signup");
 const stableSub=signup.user.id;assert.ok(stableSub);assert.equal(signup.user.username,username);
+assert.equal((await req("/api/me")).status,200,"Issuer signup produced member session");
 async function exchange(code,verifier){return fetch(issuer+"/oauth2/token",{method:"POST",redirect:"manual",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({grant_type:"authorization_code",client_id:clientId,redirect_uri:callback,code,code_verifier:verifier})});}
 async function authorize({wrongVerifier=false}={}){
  const verifier=random(),nonce=random(),state=random();const params=new URLSearchParams({response_type:"code",client_id:clientId,redirect_uri:callback,scope:"openid profile",state,nonce,code_challenge:createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256"});
@@ -26,7 +27,7 @@ async function authorize({wrongVerifier=false}={}){
   const signedKeys=new Set(["sig","ba_param",...next.searchParams.getAll("ba_param")]);const oauth_query=new URLSearchParams([...next.searchParams].filter(([k])=>signedKeys.has(k))).toString();
   const decision=await requireStatus(await req("/api/auth/oauth2/consent",{method:"POST",body:{accept:true,oauth_query}}),200,"Explicit consent");next=new URL(decision.url,base);
  }
- assert.equal(next.origin,rp);assert.equal(next.pathname,"/callback");assert.equal(next.searchParams.get("state"),state);const code=next.searchParams.get("code");assert.ok(code);
+ assert.equal(next.origin,rp,"Unexpected redirect path: "+next.pathname+" error category: "+(next.searchParams.get("error")||"none"));assert.equal(next.pathname,"/callback");assert.equal(next.searchParams.get("state"),state);const code=next.searchParams.get("code");assert.ok(code);
  if(wrongVerifier){assert.equal((await exchange(code,random())).status,400,"Wrong PKCE verifier rejected");return;}
  const token=await requireStatus(await exchange(code,verifier),200,"PKCE exchange");assert.ok(token.access_token&&token.id_token);
  const [h,p,s]=token.id_token.split(".");const header=JSON.parse(Buffer.from(h,"base64url")),claims=JSON.parse(Buffer.from(p,"base64url"));
