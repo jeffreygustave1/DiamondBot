@@ -1,0 +1,79 @@
+name: Reviewed DIAMOND identity migration only
+on:
+  push:
+    branches: ['release/identity-reviewed-0012-0015']
+    paths: ['.github/workflows/identity-reviewed-migrations.yml']
+permissions:
+  contents: read
+concurrency:
+  group: diamond-bot-worker-production
+  cancel-in-progress: false
+jobs:
+  migrate-exact:
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/release/identity-reviewed-0012-0015'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install existing reviewed CLI dependency
+        run: npm install --no-audit --no-fund
+      - name: Preflight, capture checkpoint, and apply only exact four reviewed migrations
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_DATABASE_ID: ${{ vars.DIAMOND_BOT_D1_DATABASE_ID }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import {execFileSync} from "node:child_process";
+          import {mkdirSync,writeFileSync,copyFileSync,unlinkSync} from "node:fs";
+          const expected=["0001_initial.sql","0002_community_invites.sql","0003_music_library.sql","0004_shared_music_rooms.sql","0005_voice_rooms.sql","0006_video_rooms.sql","0007_watch_parties.sql","0008_multi_tenant_sites.sql","0009_widget_conversations.sql","0010_widget_ai_usage.sql","0011_owner_replies.sql"];
+          const pending=[{"path":"worker/migrations/0012_diamond_id.sql","blob":"3e0089f2d6956240f301feb245b526b22c7c4381"},{"path":"worker/migrations/0013_oauth_provider.sql","blob":"1c9b73d0f6fae6877458f13bd373157cd5b97762"},{"path":"worker/migrations/0014_first_party_identity_clients.sql","blob":"5572fb21515feb0915249944a51c031ea3de0845"},{"path":"worker/migrations/0015_widget_read_optimization.sql","blob":"473ae2e67795ab5d52b6d0e2b7e6a072fa57edae"}];
+          const account=process.env.CLOUDFLARE_ACCOUNT_ID,token=process.env.CLOUDFLARE_API_TOKEN,db=process.env.D1_DATABASE_ID;
+          assert.ok(/^[a-f0-9]{32}$/i.test(account||"")&&/^[a-f0-9-]{36}$/i.test(db||"")&&token,"Required deployment configuration absent");
+          const base="https://api.cloudflare.com/client/v4/accounts/"+account;
+          const root="/d1/database/"+db;
+          const api=async(path,body)=>{
+            const r=await fetch(base+path,{method:body===undefined?"GET":"POST",headers:{authorization:"Bearer "+token,"content-type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
+            if(!r.ok)throw Error("Cloudflare preflight or metadata verification failed: HTTP "+r.status);
+            const j=await r.json();if(!j.success)throw Error("Cloudflare reported unsuccessful request");return j.result;
+          };
+          const sql=async(sql)=>{const result=await api(root+"/query",{sql});assert.equal(result.length,1);assert.equal(result[0].success,true);return result[0].results};
+          const ledger=async()=> (await sql("SELECT name FROM d1_migrations ORDER BY id LIMIT 20")).map(x=>x.name);
+          const tableNames=async()=> (await sql("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('jwks','oauthClient','oauthResource','oauthClientResource','oauthRefreshToken','oauthAccessToken','oauthConsent','oauthClientAssertion') ORDER BY name LIMIT 8")).map(x=>x.name);
+          const columns=async()=> (await sql("SELECT name FROM pragma_table_info('user') WHERE name IN ('username','displayUsername') ORDER BY name LIMIT 2")).map(x=>x.name);
+          for(const m of pending)assert.equal(execFileSync("git",["rev-parse","HEAD:"+m.path],{encoding:"utf8"}).trim(),m.blob,"Migration bytes differ from reviewed file");
+          const profile=await api(root);assert.equal(profile.name,"diamond-bot-db");assert.equal(profile.version,"production");
+          const worker=await api("/workers/scripts/diamond-bot-api/settings");
+          assert.ok(worker.bindings.some(b=>b.name==="DB"&&b.type==="d1"&&(b.database_id===db||b.id===db)),"Live Worker D1 binding mismatch");
+          assert.ok(worker.bindings.some(b=>b.name==="APP_ORIGIN"&&b.text==="https://diamondbot.pages.dev"),"Live issuer origin mismatch");
+          assert.deepEqual(await ledger(),expected);assert.deepEqual(await columns(),[]);assert.deepEqual(await tableNames(),[]);
+          const checkpoint=await api(root+"/time_travel/bookmark");assert.ok(typeof checkpoint.bookmark==="string"&&checkpoint.bookmark.length>0,"Recovery checkpoint unavailable");
+          writeFileSync(process.env.RUNNER_TEMP+"/identity-recovery-bookmark.json",JSON.stringify({bookmark:checkpoint.bookmark,capturedAt:new Date().toISOString()}),{mode:0o600,flag:"wx"});
+          console.log("Verified exact live issuer binding, legacy schema and ledger; recovery checkpoint captured privately.");
+          mkdirSync("worker/release-migrations",{recursive:false});
+          const config='name = "diamond-bot-api"\ncompatibility_date = "2026-01-01"\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "diamond-bot-db"\ndatabase_id = "'+db+'"\nmigrations_dir = "release-migrations"\n';
+          writeFileSync("worker/wrangler.release.toml",config,{mode:0o600});
+          for(const m of pending){
+            const name=m.path.split("/").at(-1),stage="worker/release-migrations/"+name;
+            copyFileSync(m.path,stage);
+            // Supported Wrangler migration API atomically includes its own ledger insert.
+            // Only one reviewed file is visible per invocation; no arbitrary remote SQL writes.
+            execFileSync("npx",["--no-install","wrangler","d1","migrations","apply","diamond-bot-db","--remote","--config","worker/wrangler.release.toml"],{stdio:"inherit",env:{...process.env,CI:"true"}});
+            unlinkSync(stage);
+            expected.push(name);assert.deepEqual(await ledger(),expected,"Unexpected migration ledger");
+            if(name.startsWith("0012")){assert.deepEqual(await columns(),["displayUsername","username"]);const i=await sql("SELECT name FROM sqlite_master WHERE type='index' AND name='user_username_unique' LIMIT 1");assert.equal(i.length,1)}
+            if(name.startsWith("0013")){assert.equal((await tableNames()).length,8)}
+            if(name.startsWith("0014")){
+              const clients=await sql("SELECT name,uri,redirectUris,tokenEndpointAuthMethod,disabled FROM oauthClient ORDER BY name LIMIT 5");
+              const wanted={"Diamond Lounge":"https://diamond-lounge.pages.dev/login.html?diamond_auth_callback=1","DiamondChat":"https://diamondchat.pages.dev/?diamond_auth_callback=1","DiamondLux":"https://diamondlux.pages.dev/?diamond_auth_callback=1","DiamondSite":"https://diamondsite.pages.dev/?diamond_auth_callback=1"};
+              assert.equal(clients.length,4);for(const c of clients){assert.equal(c.disabled,0);assert.equal(c.tokenEndpointAuthMethod,"none");assert.deepEqual(JSON.parse(c.redirectUris),[wanted[c.name]]);assert.equal(c.uri,new URL(wanted[c.name]).origin)}
+            }
+            if(name.startsWith("0015")){const i=await sql("SELECT name FROM sqlite_master WHERE type='index' AND name='bot_widget_messages_visitor_count_idx' LIMIT 1");assert.equal(i.length,1)}
+            console.log("Verified migration and atomic ledger: "+name);
+          }
+          console.log("Exactly 0012–0015 applied and verified. No worker deploy, provider/secret edits, key initialization or user records changed by this workflow.");
+          NODE
