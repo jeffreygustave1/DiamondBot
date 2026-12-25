@@ -141,7 +141,7 @@ function storedBytes(raw){
  if(Array.isArray(raw)&&raw.length<=MAX_BYTES&&raw.every(v=>Number.isInteger(v)&&v>=0&&v<=255))return Uint8Array.from(raw);
  return null;
 }
-export async function handleProfilePhoto(request,{origin,db,getSession,now=()=>Date.now()}={}){
+export async function handleProfilePhoto(request,{origin,db,getSession,now=()=>Date.now(),scopedGuard=null}={}){
  if(request.method!=="GET"&&request.method!=="POST")return new Response(null,{status:405,headers:{...NO_STORE,allow:"GET, POST"}});
  if(new URL(request.url).search)return reply("INVALID_REQUEST",400);
  if(request.headers.has("origin")&&request.headers.get("origin")!==origin||request.method==="POST"&&request.headers.get("origin")!==origin)return reply("FORBIDDEN",403);
@@ -150,11 +150,13 @@ export async function handleProfilePhoto(request,{origin,db,getSession,now=()=>D
   // Authorization is server-derived, real Better Auth getSession with disableCookieCache.
   // Native full sessions need not have an externally verified backup email. Scoped
   // native bootstrap cookies are not full member sessions and never pass this check.
+  const live=LIVE+(scopedGuard?' AND '+scopedGuard.sql:'');
+  const proof=stamp=>scopedGuard?scopedGuard.args(stamp):[];
   const auth=await getSession(),uid=auth?.user?.id,sid=auth?.session?.id,t=now(),stamp=new Date(t).toISOString();
   if(!okID(uid)||!okID(sid)||auth.session.userId!==uid||!Number.isFinite(Date.parse(auth.session.expiresAt))||Date.parse(auth.session.expiresAt)<=t)return reply("SIGN_IN_REQUIRED",401);
-  if(!await db.prepare(LIVE).bind(sid,uid,stamp).first())return reply("SIGN_IN_REQUIRED",401);
+  if(!await db.prepare(live).bind(sid,uid,stamp,...proof(stamp)).first())return reply("SIGN_IN_REQUIRED",401);
   if(request.method==="GET"){
-   const row=await db.prepare("SELECT p.jpeg,p.width,p.height FROM identity_profile_photo p WHERE p.user_id=? AND EXISTS("+LIVE+")").bind(uid,sid,uid,stamp).first();
+   const row=await db.prepare("SELECT p.jpeg,p.width,p.height FROM identity_profile_photo p WHERE p.user_id=? AND EXISTS("+live+")").bind(uid,sid,uid,stamp,...proof(stamp)).first();
    if(!row)return reply("NO_PROFILE_PHOTO",404);
    const bytes=storedBytes(row.jpeg),dimensions=bytes&&validateProfileJPEG(bytes);
    if(!dimensions||dimensions.width!==row.width||dimensions.height!==row.height)return reply("PHOTO_UNAVAILABLE",503);
@@ -166,7 +168,7 @@ export async function handleProfilePhoto(request,{origin,db,getSession,now=()=>D
   // Atomic fresh-session check + durable global/account reservation + one-owner BLOB upsert.
   // Existing accounts can replace their own slot even at the global storage ceiling.
   const time=now(),fresh=new Date(time).toISOString(),day=dayOf(time),op=crypto.randomUUID();
-  const reserve=db.prepare("INSERT INTO identity_profile_photo_write(operation_id,user_id,day,created_ms) SELECT ?,?,?,? WHERE EXISTS("+LIVE+") AND (SELECT COUNT(*) FROM identity_profile_photo_write WHERE day=?)<100 AND (SELECT COUNT(*) FROM identity_profile_photo_write WHERE user_id=? AND day=?)<5 AND NOT EXISTS(SELECT 1 FROM identity_profile_photo_write WHERE user_id=? AND day>=? AND created_ms>?) AND (EXISTS(SELECT 1 FROM identity_profile_photo WHERE user_id=?) OR (SELECT COUNT(*) FROM identity_profile_photo)<512)").bind(op,uid,day,time,sid,uid,fresh,day,uid,day,uid,dayOf(time-30000),time-30000,uid);
+  const reserve=db.prepare("INSERT INTO identity_profile_photo_write(operation_id,user_id,day,created_ms) SELECT ?,?,?,? WHERE EXISTS("+live+") AND (SELECT COUNT(*) FROM identity_profile_photo_write WHERE day=?)<100 AND (SELECT COUNT(*) FROM identity_profile_photo_write WHERE user_id=? AND day=?)<5 AND NOT EXISTS(SELECT 1 FROM identity_profile_photo_write WHERE user_id=? AND day>=? AND created_ms>?) AND (EXISTS(SELECT 1 FROM identity_profile_photo WHERE user_id=?) OR (SELECT COUNT(*) FROM identity_profile_photo)<512)").bind(op,uid,day,time,sid,uid,fresh,...proof(fresh),day,uid,day,uid,dayOf(time-30000),time-30000,uid);
   const write=db.prepare("INSERT INTO identity_profile_photo(user_id,jpeg,width,height,updated_ms) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM identity_profile_photo_write WHERE operation_id=? AND user_id=?) ON CONFLICT(user_id) DO UPDATE SET jpeg=excluded.jpeg,width=excluded.width,height=excluded.height,updated_ms=excluded.updated_ms").bind(uid,bytes,dimensions.width,dimensions.height,time,op,uid);
   const results=await db.batch([reserve,write]);
   if(results[0]?.meta?.changes!==1||results[1]?.meta?.changes!==1)return reply("PHOTO_LIMIT_REACHED",429);
