@@ -16,6 +16,11 @@ on:
         required: false
         default: ""
         type: string
+      password_recovery:
+        description: "Optional: type RECOVERY to activate verified-contact password reset"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -100,6 +105,13 @@ jobs:
           test -n "$BREVO_VERIFICATION_FROM"
           test -n "$DIAMOND_OTP_SECRET"
           node --input-type=module -e 'const e=process.env;if(e.DIAMOND_OTP_SECRET.length<32||e.BREVO_API_KEY.length<20)process.exit(1);process.stdout.write(JSON.stringify({BREVO_API_KEY:e.BREVO_API_KEY,BREVO_VERIFICATION_FROM:e.BREVO_VERIFICATION_FROM,DIAMOND_OTP_SECRET:e.DIAMOND_OTP_SECRET,DIAMOND_EMAIL_VERIFICATION_ENABLED:"1"}))' | npx wrangler secret bulk --config worker/wrangler.toml
+
+      - name: Enable bounded verified-contact recovery
+        if: ${{ inputs.password_recovery == 'RECOVERY' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: printf '%s' '1' | npx wrangler secret put DIAMOND_PASSWORD_RECOVERY_ENABLED --config worker/wrangler.toml
 
       - name: Deploy Diamond Bot API Worker
         env:

@@ -21,6 +21,7 @@ interface Env {
   BREVO_API_KEY?: string;
   BREVO_VERIFICATION_FROM?: string;
   DIAMOND_PASSWORD_RECOVERY_ENABLED?: string;
+  RECOVERY_EDGE_LIMITER?: { limit(input: { key: string }): Promise<{ success: boolean }> };
 }
 
 function hexToBytes(value: string): Uint8Array | null {
@@ -245,6 +246,7 @@ export default {
         : null;
       return handleIdentityRecovery(request, {
         origin: env.APP_ORIGIN, db: env.DB, secret: env.DIAMOND_OTP_SECRET, enabled: Boolean(recoverySender),
+        edgeLimit: env.RECOVERY_EDGE_LIMITER ? (key: string) => env.RECOVERY_EDGE_LIMITER!.limit({ key }) : undefined,
         ip: request.headers.get('CF-Connecting-IP'),
         queue: (promise: Promise<unknown>) => ctx.waitUntil(promise),
         issueReset: (body: { email: string }) => auth.api.requestPasswordReset({ body, headers: request.headers }),

@@ -11,7 +11,7 @@ function fixture(){
  const db={prepare(q){return {bind(...args){return {async all(){return {results:sql.prepare(q).all(...args)}},async run(){return {meta:{changes:Number(sql.prepare(q).run(...args).changes)}}},_q:q,_args:args}}}},async batch(stms){sql.exec("BEGIN");try{const r=stms.map(s=>({meta:{changes:Number(sql.prepare(s._q).run(...s._args).changes)}}));sql.exec("COMMIT");return r}catch(e){sql.exec("ROLLBACK");throw e}}};
  const issued=[],resets=[],pending=[];
  const call=async(action,body,overrides={})=>{
-  const r=await handleIdentityRecovery(new Request(origin+"/api/identity/recovery/"+action,{method:"POST",headers:{origin,"content-type":"application/json",...overrides.headers},body:JSON.stringify(body)}),{origin,db,secret,enabled:true,ip:"203.0.113.10",queue:p=>pending.push(p),issueReset:async x=>issued.push(x),resetPassword:async x=>{resets.push(x);return {status:true}},...overrides.options});
+  const r=await handleIdentityRecovery(new Request(origin+"/api/identity/recovery/"+action,{method:"POST",headers:{origin,"content-type":"application/json",...overrides.headers},body:JSON.stringify(body)}),{origin,db,secret,enabled:true,edgeLimit:async()=>({success:true}),ip:"203.0.113.10",queue:p=>pending.push(p),issueReset:async x=>issued.push(x),resetPassword:async x=>{resets.push(x);return {status:true}},...overrides.options});
   await Promise.all(pending.splice(0));return r;
  };
  return {call,issued,resets,sql};
@@ -40,4 +40,13 @@ test("Brevo only receives a fixed Cloud recovery link for a previously verified 
  assert.equal(await send({user:{email:"verified@example.invalid",emailVerified:true},token}),true);
  assert.deepEqual(data.to,[{email:"verified@example.invalid"}]);
  assert.ok(data.textContent.includes("https://diamondcloud.pages.dev/reset-password#token="+token));
+});
+
+test("missing, failed and exceeded edge limiter never touches the database or sender",async()=>{
+ const f=fixture(),blocked={options:{edgeLimit:async()=>({success:false})}},missing={options:{edgeLimit:undefined}};
+ assert.equal((await f.call("request",{identifier:"verified"},blocked)).status,202);
+ assert.equal((await f.call("request",{identifier:"verified"},missing)).status,503);
+ assert.equal((await f.call("request",{identifier:"verified"},{options:{edgeLimit:async()=>{throw Error()}}})).status,503);
+ assert.equal(f.sql.prepare("SELECT count(*) AS n FROM identity_recovery_rate").get().n,0);
+ assert.equal(f.issued.length,0);
 });

@@ -19,15 +19,21 @@ export function createBrevoRecoverySender({apiKey,from,fetcher=fetch}={}){
   }catch{return false;}
  };
 }
-export async function handleIdentityRecovery(request,{origin,db,secret,enabled,ip,queue,issueReset,resetPassword,now=()=>Date.now()}){
+export async function handleIdentityRecovery(request,{origin,db,secret,enabled,edgeLimit,ip,queue,issueReset,resetPassword,now=()=>Date.now()}){
  if(request.method!=="POST")return json({error:"METHOD_NOT_ALLOWED"},405);
  if(request.headers.get("origin")!==origin||request.headers.get("content-type")!=="application/json")return json({error:"FORBIDDEN"},403);
- if(!enabled||typeof secret!=="string"||secret.length<32)return json({error:"RECOVERY_UNAVAILABLE"},503);
+ if(!enabled||typeof edgeLimit!=="function"||typeof secret!=="string"||secret.length<32)return json({error:"RECOVERY_UNAVAILABLE"},503);
  let fields;try{const raw=await request.text();if(raw.length>1024)throw Error();fields=JSON.parse(raw);}catch{return json({error:"INVALID_REQUEST"},400);}
  if(!fields||typeof fields!=="object"||Array.isArray(fields))return json({error:"INVALID_REQUEST"},400);
  const action=new URL(request.url).pathname.split("/").at(-1);
  if(typeof ip!=="string"||!ip||ip.length>64||!/^[0-9a-f.:]+$/i.test(ip))return json({error:"RECOVERY_UNAVAILABLE"},503);
  const t=now(),min=Math.floor(t/60000),day=Math.floor(t/86400000),net=await key(secret,action==="reset"?"reset-net":"request-net",ip);
+ // Fail closed if the edge limiter is absent or fails. Bound all callers per
+ // location before touching D1; the stricter persistent budgets still apply.
+ try{
+  const edge=(await edgeLimit("recovery:"+action)).success&&(await edgeLimit(net)).success;
+  if(!edge)return action==="request"?generic():json({error:"TRY_LATER"},429);
+ }catch{return json({error:"RECOVERY_UNAVAILABLE"},503);}
  // Global network bucket protects the database and the email provider.
  if(!await rate(db,action==="reset"?"global-reset":"global-request",day,action==="reset"?500:2000)||!await rate(db,net,min,10))return action==="request"?generic():json({error:"TRY_LATER"},429);
  // Remove bounded stale rate counters only; do not delete any identity material.
