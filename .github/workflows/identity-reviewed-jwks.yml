@@ -1,0 +1,58 @@
+name: Reviewed DIAMOND issuer key initialization only
+on:
+  push:
+    branches: ['release/identity-reviewed-0012-0015']
+    paths: ['.github/workflows/identity-reviewed-jwks.yml']
+permissions:
+  contents: read
+concurrency:
+  group: diamond-bot-worker-production
+  cancel-in-progress: false
+jobs:
+  initialize-approved-key:
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/release/identity-reviewed-0012-0015'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Initialize approved issuer key once and verify readiness without printing keys
+        run: |
+          python3 - <<'PY'
+          import urllib.request,urllib.error,json,sys
+          class RejectRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  raise RuntimeError("Unexpected redirect from canonical identity endpoint")
+          client=urllib.request.build_opener(RejectRedirect())
+          base="https://diamondbot.pages.dev"
+          def get(path):
+              req=urllib.request.Request(base+path,headers={"Accept":"application/json","Cache-Control":"no-store","User-Agent":"DiamondIdentityReleaseVerification/1.0"},method="GET")
+              with client.open(req,timeout=15) as r:
+                  if r.status!=200 or r.geturl()!=base+path:raise RuntimeError("Unexpected endpoint response")
+                  data=r.read(65537)
+                  if len(data)>65536:raise RuntimeError("Oversized JSON response")
+                  return json.loads(data)
+          def keys(obj):
+              rows=obj.get("keys")
+              if not isinstance(rows,list) or len(rows)!=1:raise RuntimeError("Unexpected signing-key count")
+              k=rows[0]
+              if not isinstance(k,dict) or not isinstance(k.get("kid"),str) or not k["kid"] or k.get("alg")!="EdDSA" or k.get("kty")!="OKP" or k.get("crv")!="Ed25519" or not isinstance(k.get("x"),str) or not k["x"]:raise RuntimeError("Unexpected signing key metadata")
+              if any(x in k for x in ("d","privateKey","p","q","dp","dq","qi","oth","k")):raise RuntimeError("Private key material unexpectedly present")
+              return k["kid"]
+          try:
+              first=keys(get("/api/auth/jwks"))
+              print("Secure issuer key initialized or already present: one public-only Ed25519 JWK.")
+              ready=get("/api/ready")
+              if ready.get("ready") is not True or ready.get("identity")!="ready":raise RuntimeError("Identity readiness did not reach true")
+              print("Live identity readiness true.")
+              meta=get("/api/auth/.well-known/openid-configuration")
+              expected={"issuer":base+"/api/auth","jwks_uri":base+"/api/auth/jwks","authorization_endpoint":base+"/api/auth/oauth2/authorize","token_endpoint":base+"/api/auth/oauth2/token","userinfo_endpoint":base+"/api/auth/oauth2/userinfo"}
+              if any(meta.get(k)!=v for k,v in expected.items()):raise RuntimeError("Unexpected issuer metadata URLs")
+              if "S256" not in meta.get("code_challenge_methods_supported",[]) or "EdDSA" not in meta.get("id_token_signing_alg_values_supported",[]) or not {"openid","profile"}.issubset(set(meta.get("scopes_supported",[]))):raise RuntimeError("Unexpected issuer metadata capabilities")
+              if keys(get("/api/auth/jwks"))!=first:raise RuntimeError("Signing key changed unexpectedly")
+              print("Verified fixed issuer/discovery/PKCE S256/EdDSA and stable public key. No account login performed.")
+          except urllib.error.HTTPError as e:
+              print("Identity endpoint returned HTTP",e.code,"; stopping without retry.")
+              sys.exit(1)
+          except Exception as e:
+              print("Identity verification halted:",type(e).__name__,str(e)[:150])
+              sys.exit(1)
+          PY
