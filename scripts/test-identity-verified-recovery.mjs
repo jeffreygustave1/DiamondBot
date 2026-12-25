@@ -50,3 +50,13 @@ test("missing, failed and exceeded edge limiter never touches the database or se
  assert.equal(f.sql.prepare("SELECT count(*) AS n FROM identity_recovery_rate").get().n,0);
  assert.equal(f.issued.length,0);
 });
+
+test("reset transport rejects redirects without following them",async()=>{
+ const seen=[];
+ const send=createBrevoRecoverySender({apiKey:"synthetic-key-long-enough",from:"sender@example.invalid",fetcher:async(url,opt)=>{
+  seen.push({url,redirect:opt.redirect});
+  return new Response(null,{status:302,headers:{location:"https://other.example.invalid"}});
+ }});
+ assert.equal(await send({user:{email:"only@example.invalid",emailVerified:true},token:"abcdefghijklmnopqrstuvwxyz1234"}),false);
+ assert.deepEqual(seen,[{url:"https://api.brevo.com/v3/smtp/email",redirect:"manual"}]);
+});

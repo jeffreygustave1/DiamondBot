@@ -15,14 +15,14 @@ export function createBrevoVerificationSender({apiKey,from,fetcher=fetch}={}){
     if(!emailOk(email)||!/^\d{6}$/.test(code)||!/^[-a-f0-9]{36}$/i.test(requestId))return false;
     try{
       const r=await fetcher("https://api.brevo.com/v3/smtp/email",{
-        method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+        method:"POST",redirect:"manual",signal:AbortSignal.timeout(10000),
         headers:{"api-key":apiKey,"content-type":"application/json",accept:"application/json"},
         body:JSON.stringify({sender:{email:from,name:"DIAMOND Identity"},to:[{email}],subject:"Verify your DIAMOND ID",textContent:"Your DIAMOND verification code is "+code+". It expires in 10 minutes. Never share this code. If you did not request it, ignore this email.",headers:{IdempotencyKey:requestId},tags:["diamond-identity-verification"]})
       });
-      if(r.status!==201)return false;
+      if(r.status!==201){console.warn("DIAMOND verification transport rejected",r.status);return false;}
       const result=await r.json();
       return typeof result?.messageId==="string"&&result.messageId.length>0;
-    }catch{return false;}
+    }catch{console.warn("DIAMOND verification transport request failed");return false;}
   };
 }
 export async function handleEmailVerification(request,{origin,getSession,db,secret,send,now=()=>Date.now()}){

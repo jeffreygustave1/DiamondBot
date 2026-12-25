@@ -13,10 +13,10 @@ export function createBrevoRecoverySender({apiKey,from,fetcher=fetch}={}){
   if(!user?.emailVerified||!eligible(user.email)||typeof token!=="string"||!(/^[A-Za-z0-9_-]{20,128}$/).test(token))return false;
   const link=originCloud+"/reset-password#token="+encodeURIComponent(token);
   try{
-   const r=await fetcher("https://api.brevo.com/v3/smtp/email",{method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),headers:{"api-key":apiKey,"content-type":"application/json",accept:"application/json"},body:JSON.stringify({sender:{name:"DIAMOND Identity",email:from},to:[{email:user.email}],subject:"Reset your DIAMOND password",textContent:"Use this private link within 10 minutes to reset your DIAMOND password: "+link+"\nIf you did not request this, ignore this email. Never share this link.",tags:["diamond-password-recovery"]})});
-   if(r.status!==201)return false;
+   const r=await fetcher("https://api.brevo.com/v3/smtp/email",{method:"POST",redirect:"manual",signal:AbortSignal.timeout(10000),headers:{"api-key":apiKey,"content-type":"application/json",accept:"application/json"},body:JSON.stringify({sender:{name:"DIAMOND Identity",email:from},to:[{email:user.email}],subject:"Reset your DIAMOND password",textContent:"Use this private link within 10 minutes to reset your DIAMOND password: "+link+"\nIf you did not request this, ignore this email. Never share this link.",tags:["diamond-password-recovery"]})});
+   if(r.status!==201){console.warn("DIAMOND verification transport rejected",r.status);return false;}
    return typeof (await r.json())?.messageId==="string";
-  }catch{return false;}
+  }catch{console.warn("DIAMOND recovery transport request failed");return false;}
  };
 }
 export async function handleIdentityRecovery(request,{origin,db,secret,enabled,edgeLimit,ip,queue,issueReset,resetPassword,now=()=>Date.now()}){
