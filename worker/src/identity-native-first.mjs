@@ -257,12 +257,13 @@ export function createNativeFirst({db,enabled=false,onboardingEnabled=false,secr
   if(!await rate('native-credential-global',100)||!await rate(await mac(secret,'native-credential-rate',ident),8))fail('TRY_LATER','TOO_MANY_REQUESTS');
   await db.prepare('DELETE FROM identity_native_rate WHERE rowid IN (SELECT rowid FROM identity_native_rate WHERE window<? LIMIT 200)').bind(Math.floor(now()/60000)-10).run();
   let user=await ctx.context.adapter.findOne({model:'user',where:[{field:'username',value:ident}]});
-  if(!user&&ident.includes('@')){const aliasId=await resolveEmailAlias(ident);if(aliasId)user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:aliasId}]});}
+  let aliasHash=null;
+  if(!user&&ident.includes('@')){const alias=await resolveEmailAlias(ident);if(alias){aliasHash=alias.lookupHash;user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:alias.userId}]});}}
   if(user&&!await rate(await mac(secret,'native-credential-account',user.id),8))fail('TRY_LATER','TOO_MANY_REQUESTS');
   const account=user?await ctx.context.internalAdapter.findCredentialAccount(user.id):null;
   if(!account?.password){await ctx.context.password.hash(password);fail('INVALID_CREDENTIALS','UNAUTHORIZED');}
   if(!await ctx.context.password.verify({hash:account.password,password})||!nativePlaceholder(user.email)||!await nativeVerified(user.id))fail('INVALID_CREDENTIALS','UNAUTHORIZED');
-  return {user,account};
+  return {user,account,aliasHash};
  }
  async function recoveryCodes(uid,t){
   // High entropy printable codes, returned once only. HMAC prevents offline
@@ -327,11 +328,11 @@ export function createNativeFirst({db,enabled=false,onboardingEnabled=false,secr
    return ctx.json({ok:true,deviceVerified:true,backupEmailVerified:false,signInAvailable:true,recoveryCodes:recovery.codes});
   }),
   diamondNativeReturnStart:createAuthEndpoint('/diamond-native/return/start',{method:'POST',body:z.object({identifier:z.string().min(3).max(254),password:z.string().min(1).max(128)}).strict()},async ctx=>{
-   safeEndpoint(ctx);const {user,account}=await credentials(ctx,ctx.body.identifier,ctx.body.password),t=now();
+   safeEndpoint(ctx);const {user,account,aliasHash}=await credentials(ctx,ctx.body.identifier,ctx.body.password),t=now();
    const native=await db.prepare('SELECT credential_id FROM identity_native_account WHERE user_id=?').bind(user.id).first(),policy=await db.prepare('SELECT epoch FROM identity_signin_policy WHERE user_id=?').bind(user.id).first();
    const options=await generateAuthenticationOptions({rpID:RP,allowCredentials:[{id:native.credential_id}],userVerification:'required'});
    const id=crypto.randomUUID(),token=rand(),hash=await mac(secret,'native-return-token',token),stamp=await mac(secret,'native-password-stamp',account.password),expiresAt=t+ACTIVATION_TTL;
-   const r=await db.prepare("INSERT INTO identity_native_return(id,user_id,token_hash,password_stamp,policy_epoch,challenge,expires_ms,state) SELECT ?,?,?,?,?,?,?,'pending' WHERE (SELECT COUNT(*) FROM identity_native_return WHERE user_id=? AND state='pending' AND expires_ms>?)<3").bind(id,user.id,hash,stamp,policy.epoch,options.challenge,expiresAt,user.id,t).run();
+   const r=await db.prepare("INSERT INTO identity_native_return(id,user_id,token_hash,password_stamp,policy_epoch,challenge,expires_ms,state) SELECT ?,?,?,?,?,?,?,'pending' WHERE (SELECT COUNT(*) FROM identity_native_return WHERE user_id=? AND state='pending' AND expires_ms>?)<3 AND EXISTS(SELECT 1 FROM identity_signin_policy WHERE user_id=? AND epoch=?)"+(aliasHash?" AND EXISTS(SELECT 1 FROM identity_verified_email_alias WHERE user_id=? AND lookup_hash=?)":"")).bind(id,user.id,hash,stamp,policy.epoch,options.challenge,expiresAt,user.id,t,user.id,policy.epoch,...(aliasHash?[user.id,aliasHash]:[])).run();
    if(r.meta?.changes!==1)fail('TRY_LATER','TOO_MANY_REQUESTS');
    ctx.setCookie(RETURN_COOKIE,token,{...sessionCookieOptions,maxAge:300});
    return ctx.json({options,expiresAt});
@@ -356,14 +357,14 @@ export function createNativeFirst({db,enabled=false,onboardingEnabled=false,secr
    return ctx.json({ok:true,deviceVerified:true});
   }),
   diamondNativeRecoveryStart:createAuthEndpoint('/diamond-native/recovery/start',{method:'POST',body:z.object({identifier:z.string().min(3).max(254),password:z.string().min(1).max(128),recoveryCode:z.string().regex(/^[a-f0-9]{6}(?:-[a-f0-9]{6}){3}$/i)}).strict()},async ctx=>{
-   safeEndpoint(ctx);const {user,account}=await credentials(ctx,ctx.body.identifier,ctx.body.password),t=now();
+   safeEndpoint(ctx);const {user,account,aliasHash}=await credentials(ctx,ctx.body.identifier,ctx.body.password),t=now();
    const policy=await db.prepare('SELECT epoch FROM identity_signin_policy WHERE user_id=?').bind(user.id).first();
    const recoveryHash=await mac(secret,'native-offline-recovery',user.id,ctx.body.recoveryCode.toLowerCase());
    const id=crypto.randomUUID(),token=rand(),hash=await mac(secret,'native-recovery-token',token),stamp=await mac(secret,'native-password-stamp',account.password),expiresAt=t+TTL;
    // Reserve exactly one offline code in the transaction. A failed/lost
    // recovery ceremony burns that code, never restores a previously presented code.
    const result=await db.batch([
-    db.prepare("UPDATE identity_native_recovery_code SET consumed_ms=?,consumed_id=? WHERE user_id=? AND code_hash=? AND consumed_ms IS NULL AND NOT EXISTS(SELECT 1 FROM identity_native_recovery WHERE user_id=? AND state<>'consumed' AND expires_ms>?)").bind(t,id,user.id,recoveryHash,user.id,t),
+    db.prepare("UPDATE identity_native_recovery_code SET consumed_ms=?,consumed_id=? WHERE user_id=? AND code_hash=? AND consumed_ms IS NULL AND NOT EXISTS(SELECT 1 FROM identity_native_recovery WHERE user_id=? AND state<>'consumed' AND expires_ms>?) AND EXISTS(SELECT 1 FROM identity_signin_policy WHERE user_id=? AND epoch=?)"+(aliasHash?" AND EXISTS(SELECT 1 FROM identity_verified_email_alias WHERE user_id=? AND lookup_hash=?)":"")).bind(t,id,user.id,recoveryHash,user.id,t,user.id,policy.epoch,...(aliasHash?[user.id,aliasHash]:[])),
     db.prepare("INSERT INTO identity_native_recovery(id,user_id,token_hash,password_stamp,policy_epoch,expires_ms,state) SELECT ?,?,?,?,?,?,'created' WHERE EXISTS(SELECT 1 FROM identity_native_recovery_code WHERE user_id=? AND code_hash=? AND consumed_id=?)").bind(id,user.id,hash,stamp,policy.epoch,expiresAt,user.id,recoveryHash,id)
    ]);
    if(result.some(x=>x.meta?.changes!==1))fail('INVALID_RECOVERY_PROOF');

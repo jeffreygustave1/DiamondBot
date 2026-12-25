@@ -56,12 +56,13 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    const rateKey=await mac(secret,'rate-identifier',ident);
    if(!await budget('global',200)||!await budget(rateKey,8))fail('TRY_LATER','TOO_MANY_REQUESTS');
    let user=await ctx.context.adapter.findOne({model:'user',where:[{field:ident.includes('@')?'email':'username',value:ident}]});
-   if(!user&&allowAlias&&ident.includes('@')){const aliasId=await resolveEmailAlias(ident);if(aliasId)user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:aliasId}]});}
+   let aliasHash=null;
+   if(!user&&allowAlias&&ident.includes('@')){const alias=await resolveEmailAlias(ident);if(alias){aliasHash=alias.lookupHash;user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:alias.userId}]});}}
    if(user&&!await budget(await mac(secret,'credential-account-rate',user.id),8))fail('TRY_LATER','TOO_MANY_REQUESTS');
    const account=user?await ctx.context.internalAdapter.findCredentialAccount(user.id):null;
    if(!account?.password){await ctx.context.password.hash(password);fail('INVALID_CREDENTIALS','UNAUTHORIZED');}
    if(!await ctx.context.password.verify({hash:account.password,password}))fail('INVALID_CREDENTIALS','UNAUTHORIZED');
-   return {user,account};
+   return {user,account,aliasHash};
  };
  const recoveryRow=async(ctx,state)=>{
    const token=ctx.getCookie(RECOVERY_COOKIE);
@@ -79,7 +80,7 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    safeRequest(ctx);
    await db.prepare('DELETE FROM identity_signin_budget WHERE rowid IN (SELECT rowid FROM identity_signin_budget WHERE window<? LIMIT 200)').bind(Math.floor(now()/60000)-10).run();
    await db.prepare('DELETE FROM identity_session_grant WHERE expires_ms<=?').bind(now()).run();
-   const {user,account}=await credentialFor(ctx,ctx.body.identifier,ctx.body.password,true);
+   const {user,account,aliasHash}=await credentialFor(ctx,ctx.body.identifier,ctx.body.password,true);
    const activePolicy=await policy(user.id);
    if(typeof user.email==='string'&&/@identity\.diamond\.invalid$/i.test(user.email)&&!await nativeVerified(user.id))fail('NATIVE_SETUP_REQUIRED','FORBIDDEN');
    if(!await verified(user)||!activePolicy)fail('STANDARD_SIGN_IN_REQUIRED','FORBIDDEN');
@@ -89,7 +90,7 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    const id=crypto.randomUUID(),token=rand(),tokenHash=await mac(secret,'pending-token',token),stamp=await mac(secret,'password-stamp',account.password),t=now();
    const inserted=await db.batch([
     db.prepare("DELETE FROM identity_pending_signin WHERE user_id=? AND expires_ms<=?").bind(user.id,t),
-    db.prepare("INSERT INTO identity_pending_signin(id,user_id,token_hash,password_stamp,policy_epoch,created_ms,expires_ms,state) SELECT ?,?,?,?,?,?,?,'pending' WHERE (SELECT COUNT(*) FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>?)<5").bind(id,user.id,tokenHash,stamp,activePolicy.epoch,t,t+TTL,user.id,t)
+    db.prepare("INSERT INTO identity_pending_signin(id,user_id,token_hash,password_stamp,policy_epoch,created_ms,expires_ms,state) SELECT ?,?,?,?,?,?,?,'pending' WHERE (SELECT COUNT(*) FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>?)<5 AND EXISTS(SELECT 1 FROM identity_signin_policy WHERE user_id=? AND epoch=?)"+(aliasHash?" AND EXISTS(SELECT 1 FROM identity_verified_email_alias WHERE user_id=? AND lookup_hash=?)":"")).bind(id,user.id,tokenHash,stamp,activePolicy.epoch,t,t+TTL,user.id,t,user.id,activePolicy.epoch,...(aliasHash?[user.id,aliasHash]:[]))
    ]);
    if(inserted[1].meta?.changes!==1)fail('TRY_LATER','TOO_MANY_REQUESTS');
    ctx.setCookie(COOKIE,token,cookieOptions);

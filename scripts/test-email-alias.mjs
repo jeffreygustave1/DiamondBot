@@ -8,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {encodeCBOR} from '@levischuck/tiny-cbor';
 const root=resolve(new URL('..',import.meta.url).pathname),dir=await mkdtemp(join(tmpdir(),'diamond-email-alias-'));
 const cloud='https://diamondcloud.pages.dev',identity='https://diamondbot.fixture.invalid',password=randomBytes(24).toString('hex');
-const oldFetch=globalThis.fetch;let sqlite;
+const oldFetch=globalThis.fetch;let sqlite,afterAliasLookup=null;
 const b64=x=>Buffer.from(x).toString('base64url');
 const sha=x=>createHash('sha256').update(x).digest();
 const keyPair=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),jwk=keyPair.publicKey.export({format:'jwk'});
@@ -26,7 +26,7 @@ function makeAssertion(options,{origin=cloud,rp='diamondcloud.pages.dev',uv=true
  const data=Buffer.concat([sha(rp),Buffer.from([uv?0x05:0x01]),count]);
  return {id:b64(id),rawId:b64(id),type:'public-key',response:{clientDataJSON:b64(client),authenticatorData:b64(data),signature:b64(sign('sha256',Buffer.concat([data,sha(client)]),key)),userHandle:null},clientExtensionResults:{}};
 }
-function wrap(native){const brand=new WeakSet();const stmt=(sql,values=[])=>{const s=native.prepare(sql),w={bind(...a){return stmt(sql,a)},first(){return s.get(...values)??null},all(){return {results:s.all(...values)}},run(){return {meta:{changes:Number(s.run(...values).changes)}}}};brand.add(w);return w};return {native,prepare:stmt,batch(stmts){assert.ok(stmts.every(s=>brand.has(s)));native.exec('BEGIN IMMEDIATE');try{const result=stmts.map(s=>s.run());native.exec('COMMIT');return result}catch(error){native.exec('ROLLBACK');throw error}}};}
+function wrap(native){const brand=new WeakSet();const stmt=(sql,values=[])=>{const s=native.prepare(sql),w={bind(...a){return stmt(sql,a)},first(){const r=s.get(...values)??null;if(r&&afterAliasLookup&&sql.includes("SELECT user_id,email_normalized,lookup_hash FROM identity_verified_email_alias")){const fn=afterAliasLookup;afterAliasLookup=null;fn(r);}return r;},all(){return {results:s.all(...values)}},run(){return {meta:{changes:Number(s.run(...values).changes)}}}};brand.add(w);return w};return {native,prepare:stmt,batch(stmts){assert.ok(stmts.every(s=>brand.has(s)));native.exec('BEGIN IMMEDIATE');try{const result=stmts.map(s=>s.run());native.exec('COMMIT');return result}catch(error){native.exec('ROLLBACK');throw error}}};}
 try{
  await symlink(join(root,'node_modules'),join(dir,'node_modules'),'dir');await mkdir(join(dir,'src'));
  for(const file of await readdir(join(root,'worker/src')))await writeFile(join(dir,'src',file),await readFile(join(root,'worker/src',file)));
@@ -105,6 +105,18 @@ try{
  assert.deepEqual(sqlite.prepare("SELECT id,email,emailVerified FROM user WHERE id=?").get(native.id),native);
  assert.deepEqual((await get(a)).data,{linked:true,maskedAddress:"f***@example.net",verificationAvailable:true,proof:"passkey"});
  assert.equal(sqlite.prepare("SELECT reserved_count FROM identity_email_budget WHERE day=?").get(new Date().toISOString().slice(0,10)).reserved_count,1);
+ // Simulated concurrent unlink exactly after successful HMAC lookup but before
+ // new pending-session INSERT. The DB-bound alias snapshot must fail all
+ // three authentication stages, without burning the offline recovery code.
+ function concurrentUnlink(){afterAliasLookup=()=>{sqlite.exec("BEGIN IMMEDIATE");try{sqlite.prepare("DELETE FROM identity_verified_email_alias WHERE user_id=?").run(native.id);sqlite.prepare("UPDATE identity_signin_policy SET epoch=epoch+1 WHERE user_id=?").run(native.id);sqlite.exec("COMMIT");}catch(e){sqlite.exec("ROLLBACK");throw e;}};}
+ function restoreSyntheticAlias(){sqlite.prepare("INSERT INTO identity_verified_email_alias(user_id,email_normalized,lookup_hash,verified_ms) VALUES(?,?,?,?)").run(contact.user_id,contact.email_normalized,contact.lookup_hash,contact.verified_ms);}
+ concurrentUnlink();await call(route+"return/start",{body:{identifier:"first@example.net",password},expected:429});restoreSyntheticAlias();
+ concurrentUnlink();await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"first@example.net",password},expected:429});restoreSyntheticAlias();
+ concurrentUnlink();await call(route+"recovery/start",{body:{identifier:"first@example.net",password,recoveryCode:activated.data.recoveryCodes[0]},expected:400});restoreSyntheticAlias();
+ assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM identity_native_recovery_code WHERE user_id=? AND consumed_ms IS NULL").get(native.id).n,8);
+ // Clear only synthetic rate fixtures so the rest of the independent end-to-end
+ // tests do not depend on wall-clock time or the extra intentionally failed races.
+ sqlite.exec("DELETE FROM identity_native_rate;DELETE FROM identity_signin_budget;");
  // Verified alias works with direct native passkey returning path, not before verify.
  const ret=await call(route+"return/start",{body:{identifier:"FIRST@example.net",password}});
  const b=(await call(route+"return/verify",{cookie:ret.cookie,body:makeAssertion(ret.data.options,{counter:3})})).cookie;

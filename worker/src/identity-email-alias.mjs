@@ -49,8 +49,8 @@ export function createVerifiedEmailAliasLookup({db,enabled=false,secret}={}){
  return async identifier=>{
   const email=normalizeAliasEmail(identifier);if(!email)return null;
   const hash=await hashFor(secret,email);
-  const row=await db.prepare("SELECT user_id,email_normalized FROM identity_verified_email_alias WHERE lookup_hash=?").bind(hash).first();
-  return row?.email_normalized===email?row.user_id:null;
+  const row=await db.prepare("SELECT user_id,email_normalized,lookup_hash FROM identity_verified_email_alias WHERE lookup_hash=?").bind(hash).first();
+  return row?.email_normalized===email?{userId:row.user_id,lookupHash:row.lookup_hash}:null;
  };
 }
 export function createBrevoEmailAliasSender({apiKey,from,fetcher=fetch}={}){
