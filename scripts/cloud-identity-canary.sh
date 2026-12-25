@@ -14,7 +14,7 @@ mkdir "$root/migrations"
 cp worker/migrations/0001_initial.sql worker/migrations/0012_diamond_id.sql worker/migrations/0013_oauth_provider.sql "$root/migrations/"
 cat > "$root/migrations/0014_fixture_only.sql" <<'SQL'
 INSERT INTO oauthClient(id,clientId,disabled,skipConsent,enableEndSession,subjectType,scopes,createdAt,updatedAt,name,uri,redirectUris,postLogoutRedirectUris,tokenEndpointAuthMethod,applicationType,grantTypes,responseTypes,requirePKCE,dpopBoundAccessTokens,referenceId)
-VALUES('cloud-canary','cloud-canary-client-00000000000000001',0,0,1,'public','["openid","profile"]',datetime('now'),datetime('now'),'Synthetic Cloud RP','http://127.0.0.1:18792','["http://127.0.0.1:18792/callback"]','["http://127.0.0.1:18792/logout"]','none','web','["authorization_code"]','["code"]',1,0,'fixture-only');
+VALUES('cloud-canary','cloud-canary-client-00000000000000001',0,0,1,'public','["openid","profile"]',datetime('now'),datetime('now'),'Synthetic Cloud RP','https://cloud-rp.example.invalid','["https://cloud-rp.example.invalid/callback"]','["https://cloud-rp.example.invalid/logout"]','none','web','["authorization_code"]','["code"]',1,0,'fixture-only');
 SQL
 # Generate a separate config with an impossible production binding ID and no provider or bot credentials.
 node --input-type=module - "$root" <<'NODE'

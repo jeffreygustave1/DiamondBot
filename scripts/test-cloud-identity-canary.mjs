@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {createHash,randomBytes,createPublicKey,verify} from "node:crypto";
-const base="http://127.0.0.1:18791",issuer=base+"/api/auth",rp="http://127.0.0.1:18792",callback=rp+"/callback",clientId="cloud-canary-client-00000000000000001";
+const base="http://127.0.0.1:18791",issuer=base+"/api/auth",rp="https://cloud-rp.example.invalid",callback=rp+"/callback",clientId="cloud-canary-client-00000000000000001";
 const jar=new Map(),username="cloud-canary-"+randomBytes(5).toString("hex"),password=randomBytes(32).toString("base64url"),email=username+"@example.invalid";
 const random=()=>randomBytes(32).toString("base64url");
 async function req(path,{method="GET",body,authenticated=true,headers={}}={}){
@@ -27,7 +27,7 @@ async function authorize({wrongVerifier=false}={}){
   const signedKeys=new Set(["sig","ba_param",...next.searchParams.getAll("ba_param")]);const oauth_query=new URLSearchParams([...next.searchParams].filter(([k])=>signedKeys.has(k))).toString();
   const decision=await requireStatus(await req("/api/auth/oauth2/consent",{method:"POST",body:{accept:true,oauth_query}}),200,"Explicit consent");next=new URL(decision.url,base);
  }
- assert.equal(next.origin,rp,"Unexpected redirect path: "+next.pathname+" error category: "+(next.searchParams.get("error")||"none"));assert.equal(next.pathname,"/callback");assert.equal(next.searchParams.get("state"),state);const code=next.searchParams.get("code");assert.ok(code);
+ assert.equal(next.origin,rp,"Unexpected redirect path: "+next.pathname+" error category: "+(next.searchParams.get("error")||"none")+" "+String(next.searchParams.get("error_description")||"").replace(/[^a-zA-Z0-9 ._:-]/g,"").slice(0,160));assert.equal(next.pathname,"/callback");assert.equal(next.searchParams.get("state"),state);const code=next.searchParams.get("code");assert.ok(code);
  if(wrongVerifier){assert.equal((await exchange(code,random())).status,400,"Wrong PKCE verifier rejected");return;}
  const token=await requireStatus(await exchange(code,verifier),200,"PKCE exchange");assert.ok(token.access_token&&token.id_token);
  const [h,p,s]=token.id_token.split(".");const header=JSON.parse(Buffer.from(h,"base64url")),claims=JSON.parse(Buffer.from(p,"base64url"));

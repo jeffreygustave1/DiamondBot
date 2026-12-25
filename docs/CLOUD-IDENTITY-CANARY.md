@@ -3,7 +3,7 @@
 Detached test branch only. Same existing DiamondBot Better Auth/issuer worker,
 not a second incompatible issuer implementation. The disposable configuration
 substitutes a local Cloud issuer origin on 127.0.0.1:18791, separately registered
-synthetic loopback relying-party callback on 18792 and fresh SQLite/D1 emulator.
+reserved synthetic HTTPS relying-party callback at cloud-rp.example.invalid and fresh SQLite/D1 emulator.
 It omits production registry, secret values, bindings and provider settings.
 The temporary signing and account data are never production credentials.
 No callback network request is necessary: the test checks its exact URL and
