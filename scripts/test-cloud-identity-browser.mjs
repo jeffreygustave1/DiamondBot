@@ -20,6 +20,9 @@ try{
  assert.equal(await page.evaluate(async()=>(await fetch("/api/auth/sign-out",{method:"POST"})).status),200);
  const verifier=random(),nonce=random(),state=random(),params=new URLSearchParams({response_type:"code",client_id:clientId,redirect_uri:callback,scope:"openid profile",state,nonce,code_challenge:createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256"});
  await page.goto(base+"/api/auth/oauth2/authorize?"+params);assert.equal(new URL(page.url()).pathname,"/sign-in");
+ // Redirect chains can bypass Playwright route fulfillment on the second URL;
+ // explicitly reopen the same issuer-signed login destination (no mutation).
+ await page.goto(page.url());assert.equal(await page.locator("#username").count(),1,"Actual browser fixture form mounted");
  // The original signed URL is stored by server; do not put it in localStorage.
  const pending=await page.evaluate(async()=>{const r=await fetch("/api/identity/canary/pending",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({oauthQuery:location.search.slice(1)})});return r.status;});assert.equal(pending,200);
  const pendingCookie=(await page.context().cookies()).find(c=>c.name==="cloud_fixture_pending");assert.ok(pendingCookie?.httpOnly);assert.equal(pendingCookie.secure,true);assert.equal(pendingCookie.sameSite,"Strict");assert.equal(await page.evaluate(()=>document.cookie.includes("cloud_fixture_pending")),false);
