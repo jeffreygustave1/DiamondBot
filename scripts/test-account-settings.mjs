@@ -169,7 +169,7 @@ try{
  assert.equal((await get("settings",l)).data.devices.length,2);
  // A and B both receive the same newly pending C code, never external email.
  const legacyBackupBefore=legacyOTP;
- const pendingC=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture",password}});
+ const pendingC=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password}});
  await call("/api/identity/sign-in-requests",{cookie:pendingC.cookie,origin:identity,expected:401});
  const aCodes=(await call("/api/identity/sign-in-requests",{cookie:l,origin:identity})).data.requests;
  const bCodes=(await call("/api/identity/sign-in-requests",{cookie:l2,origin:identity})).data.requests;
