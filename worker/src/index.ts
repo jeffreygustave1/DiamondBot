@@ -8,6 +8,7 @@ import { handleLoungeRoutes } from './lounge';
 import { getWatchCatalog } from './watch-catalog';
 import { claimLegacyId } from './identity-claim.mjs';
 import { createBrevoVerificationSender, handleEmailVerification } from './identity-email-verification.mjs';
+import { createBrevoRecoverySender, handleIdentityRecovery } from './identity-recovery.mjs';
 
 interface Env {
   DB: D1Database;
@@ -19,6 +20,7 @@ interface Env {
   DIAMOND_OTP_SECRET?: string;
   BREVO_API_KEY?: string;
   BREVO_VERIFICATION_FROM?: string;
+  DIAMOND_PASSWORD_RECOVERY_ENABLED?: string;
 }
 
 function hexToBytes(value: string): Uint8Array | null {
@@ -43,6 +45,9 @@ function discordEphemeral(content: string): Response {
   return Response.json({ type: 4, data: { content, flags: 64, allowed_mentions: { parse: [] } } }, { headers: { 'cache-control': 'no-store' } });
 }
 function createAuth(env: Env) {
+  const recoverySender = env.DIAMOND_PASSWORD_RECOVERY_ENABLED === '1'
+    ? createBrevoRecoverySender({ apiKey: env.BREVO_API_KEY, from: env.BREVO_VERIFICATION_FROM })
+    : null;
   return betterAuth({
     database: env.DB,
     secret: env.BETTER_AUTH_SECRET,
@@ -98,11 +103,19 @@ function createAuth(env: Env) {
         },
       },
     },
+    verification: { storeIdentifier: { default: 'plain', overrides: { 'reset-password:': 'hashed' } } },
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 12,
       maxPasswordLength: 128,
       revokeSessionsOnPasswordReset: true,
+      resetPasswordTokenExpiresIn: 600,
+      ...(recoverySender ? {
+        sendResetPassword: async ({ user, token }) => {
+          await recoverySender({ user, token });
+        }
+      } : {}),
+
     },
     advanced: {
       ipAddress: {
@@ -113,7 +126,7 @@ function createAuth(env: Env) {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     try {
     const url = new URL(request.url);
     if (url.pathname === '/api/watch/catalog' && request.method === 'GET') {
@@ -226,6 +239,21 @@ export default {
     if (loungeResponse) return loungeResponse;
 
     const auth = createAuth(env);
+    if (url.pathname === '/api/identity/recovery/request' || url.pathname === '/api/identity/recovery/reset') {
+      const recoverySender = env.DIAMOND_PASSWORD_RECOVERY_ENABLED === '1'
+        ? createBrevoRecoverySender({ apiKey: env.BREVO_API_KEY, from: env.BREVO_VERIFICATION_FROM })
+        : null;
+      return handleIdentityRecovery(request, {
+        origin: env.APP_ORIGIN, db: env.DB, secret: env.DIAMOND_OTP_SECRET, enabled: Boolean(recoverySender),
+        ip: request.headers.get('CF-Connecting-IP'),
+        queue: (promise: Promise<unknown>) => ctx.waitUntil(promise),
+        issueReset: (body: { email: string }) => auth.api.requestPasswordReset({ body, headers: request.headers }),
+        resetPassword: (body: { token: string, newPassword: string }) => auth.api.resetPassword({ body, headers: request.headers }),
+      });
+    }
+    if (url.pathname === '/api/auth/request-password-reset' || url.pathname === '/api/auth/reset-password' || url.pathname.startsWith('/api/auth/reset-password/')) {
+      return Response.json({error:'USE_DIAMOND_CLOUD_RECOVERY'},{status:404,headers:{'cache-control':'no-store'}});
+    }
     if (url.pathname === '/api/identity/email-verification/request' || url.pathname === '/api/identity/email-verification/confirm') {
       const send = env.DIAMOND_EMAIL_VERIFICATION_ENABLED === '1'
         ? createBrevoVerificationSender({ apiKey: env.BREVO_API_KEY, from: env.BREVO_VERIFICATION_FROM })
