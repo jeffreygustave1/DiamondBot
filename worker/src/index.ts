@@ -6,6 +6,7 @@ import { handleSiteRoutes } from './sites';
 import { handleWidgetRoutes } from './widget';
 import { handleLoungeRoutes } from './lounge';
 import { getWatchCatalog } from './watch-catalog';
+import {cloudCanaryContinuation} from "./cloud-canary-continuation";
 
 interface Env {
   DB: D1Database;
@@ -220,6 +221,8 @@ export default {
     if (loungeResponse) return loungeResponse;
 
     const auth = createAuth(env);
+    const localContinuation=await cloudCanaryContinuation(request,env,auth);
+    if(localContinuation)return localContinuation;
     if (url.pathname === '/api/identity/consent-info' && request.method === 'GET') {
       const params = url.searchParams;
       const signedKeys = new Set(['sig', 'ba_param', ...params.getAll('ba_param')]);

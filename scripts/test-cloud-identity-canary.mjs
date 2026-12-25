@@ -16,9 +16,18 @@ const signup=await requireStatus(await req("/api/auth/sign-up/email",{method:"PO
 const stableSub=signup.user.id;assert.ok(stableSub);assert.equal(signup.user.username,username);
 assert.equal((await req("/api/me")).status,200,"Issuer signup produced member session");
 async function exchange(code,verifier){return fetch(issuer+"/oauth2/token",{method:"POST",redirect:"manual",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({grant_type:"authorization_code",client_id:clientId,redirect_uri:callback,code,code_verifier:verifier})});}
-async function authorize({wrongVerifier=false}={}){
+async function authorize({wrongVerifier=false,resumeFixture=false}={}){
  const verifier=random(),nonce=random(),state=random();const params=new URLSearchParams({response_type:"code",client_id:clientId,redirect_uri:callback,scope:"openid profile",state,nonce,code_challenge:createHash("sha256").update(verifier).digest("base64url"),code_challenge_method:"S256"});
- const response=await req("/api/auth/oauth2/authorize?"+params,{headers:{accept:"application/json"}});
+ let authorizePath="/api/auth/oauth2/authorize?"+params;
+ if(resumeFixture){
+  const start=await req(authorizePath,{headers:{accept:"application/json"}});const startBody=start.headers.get("location")?null:await start.json().catch(()=>null);const login=new URL(start.headers.get("location")||startBody?.url||startBody?.data?.url,base);assert.equal(login.origin,base);assert.equal(login.pathname,"/sign-in");
+  // Store only the actual provider-signed login redirect, not an arbitrary new URL.
+  const pending=await req("/api/identity/canary/pending",{method:"POST",body:{oauthQuery:login.search.slice(1)}});assert.equal(pending.status,200,"Provider signed request preserved before credentials; signed parameter names "+[...login.searchParams.keys()].join(","));
+  assert.equal((await req("/api/identity/canary/resume",{method:"POST",body:{}})).status,401,"No resume before existing member session");
+  const returning=await requireStatus(await req("/api/auth/sign-in/username",{method:"POST",body:{username,password}}),200,"Returning username sign-in");assert.equal(returning.user.id,stableSub);
+  const resumed=await requireStatus(await req("/api/identity/canary/resume",{method:"POST",body:{}}),200,"Consume original bound authorization");authorizePath=resumed.resume;assert.equal(new URL(authorizePath,base).searchParams.get("state"),state);assert.equal(new URL(authorizePath,base).searchParams.get("nonce"),nonce);assert.equal((await req("/api/identity/canary/resume",{method:"POST",body:{}})).status,400,"Resume replay denied");
+ }
+ const response=await req(authorizePath,{headers:{accept:"application/json"}});
  const parsed=response.headers.get("location")?null:await response.json().catch(()=>null);const data=response.headers.get("location")||parsed?.url||parsed?.data?.url;
  assert.ok(data,"Authorize must return redirect");let next=new URL(data,base);
  if(next.pathname==="/consent"){
@@ -44,7 +53,6 @@ await authorize();
 await authorize({wrongVerifier:true});
 assert.equal((await req("/api/auth/sign-out",{method:"POST"})).status,200);
 assert.equal((await req("/api/me")).status,401,"Logout closes issuer session");
-const returning=await requireStatus(await req("/api/auth/sign-in/username",{method:"POST",body:{username,password}}),200,"Returning username sign-in");assert.equal(returning.user.id,stableSub);
-await authorize();
+await authorize({resumeFixture:true});
 assert.equal((await req("/api/auth/sign-out",{method:"POST"})).status,200);assert.equal((await req("/api/me")).status,401);
 console.log("PASS synthetic Cloud-origin issuer: signup, signed discovery/JWKS token, exact RP callback, PKCE, nonce/audience/issuer, stable subject on returning sign-in, email privacy, code replay and logout.");
