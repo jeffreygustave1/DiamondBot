@@ -389,7 +389,7 @@ export default {
       if(!ip||ip.length>64)return Response.json({error:'MAIL_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
       if(!(await env.DIAMOND_MAIL_EDGE_LIMITER.limit({key:ip})).success)return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
-    if(url.pathname.startsWith('/api/identity/account/')&&(env.DIAMOND_ACCOUNT_SETTINGS_ENABLED==='1'||env.DIAMOND_EMAIL_ALIAS_ENABLED==='1'||env.DIAMOND_MANAGED_DEVICES_ENABLED==='1')){
+    if(url.pathname.startsWith('/api/identity/account/')&&(env.DIAMOND_ACCOUNT_SETTINGS_ENABLED==='1'||env.DIAMOND_EMAIL_ALIAS_ENABLED==='1'||env.DIAMOND_MANAGED_DEVICES_ENABLED==='1'||url.pathname.startsWith('/api/identity/account/devices'))){
       const ip=request.headers.get('cf-connecting-ip');
       if(!ip||ip.length>64||typeof env.DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER?.limit!=='function')return Response.json({error:'ACCOUNT_SETTINGS_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
       const lane=request.method==='GET'?'read':'write';
