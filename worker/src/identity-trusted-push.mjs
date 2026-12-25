@@ -102,7 +102,9 @@ const trusted="SELECT t.session_id FROM identity_trusted_session t JOIN session 
 const inactiveResult=()=>({ok:false,enrolled:false});
 // This factory is invoked server-side only. Caller must supply authenticated session IDs,
 // never IDs from client JSON. notify accepts only verified password-stage userId.
-export function createTrustedSigninPush({db,enabled=false,vapidPrivateJwk,vapidSubject,fetcher=fetch,now=()=>Date.now()}={}){
+export function createTrustedSigninPush({db,enabled=false,vapidPrivateJwk,vapidSubject,fetcher=fetch,nativeEnabled=false,now=()=>Date.now()}={}){
+ const activeSql=nativeEnabled?ACTIVE.replace('u.emailVerified=1',"(u.emailVerified=1 OR EXISTS(SELECT 1 FROM identity_native_account n WHERE n.user_id=u.id))"):ACTIVE;
+ const trustedSql=nativeEnabled?trusted.replace('u.emailVerified=1',"(u.emailVerified=1 OR EXISTS(SELECT 1 FROM identity_native_account n WHERE n.user_id=u.id))"):trusted;
  const config=enabled===true&&db?makeVapid(vapidPrivateJwk,vapidSubject).catch(()=>null):Promise.resolve(null);
  async function status({userId,sessionId}={}){
   const v=await config;
@@ -110,8 +112,8 @@ export function createTrustedSigninPush({db,enabled=false,vapidPrivateJwk,vapidS
   if(!posID(userId)||!posID(sessionId))return safeStatus(false);
   const time=now();
   try{
-   if(!await db.prepare(trusted).bind(userId,sessionId,iso(time)).first())return safeStatus(false);
-   const row=await db.prepare("SELECT p.session_id FROM identity_trusted_push p "+ACTIVE+" WHERE p.user_id=? AND p.session_id=? AND p.vapid_public_key=? AND "+LIVE).bind(userId,sessionId,v.publicKey,iso(time),time).first();
+   if(!await db.prepare(trustedSql).bind(userId,sessionId,iso(time)).first())return safeStatus(false);
+   const row=await db.prepare("SELECT p.session_id FROM identity_trusted_push p "+activeSql+" WHERE p.user_id=? AND p.session_id=? AND p.vapid_public_key=? AND "+LIVE).bind(userId,sessionId,v.publicKey,iso(time),time).first();
    return safeStatus(true,v.publicKey,!!row);
   }catch{return safeStatus(false);}
  }
@@ -122,7 +124,7 @@ export function createTrustedSigninPush({db,enabled=false,vapidPrivateJwk,vapidS
    const sub=await subscriptionOf(subscription,time);
    // SQL verifies ownership and eligibility atomically. Unique endpoint prevents cross-account takeover.
    // Maximum 3 subscriptions per owner. Re-registration may replace this session's own endpoint.
-   const result=await db.prepare("INSERT INTO identity_trusted_push(session_id,user_id,endpoint,p256dh,auth,vapid_public_key,expires_ms,created_ms,updated_ms) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS("+trusted+") AND ((SELECT COUNT(*) FROM identity_trusted_push p "+ACTIVE+" WHERE p.user_id=? AND p.session_id<>? AND "+LIVE+")<3) ON CONFLICT(session_id) DO UPDATE SET endpoint=excluded.endpoint,p256dh=excluded.p256dh,auth=excluded.auth,vapid_public_key=excluded.vapid_public_key,expires_ms=excluded.expires_ms,updated_ms=excluded.updated_ms WHERE identity_trusted_push.user_id=excluded.user_id").bind(sessionId,userId,sub.endpoint,sub.p256dh,sub.auth,v.publicKey,sub.expires,time,time,userId,sessionId,iso(time),userId,sessionId,iso(time),time).run();
+   const result=await db.prepare("INSERT INTO identity_trusted_push(session_id,user_id,endpoint,p256dh,auth,vapid_public_key,expires_ms,created_ms,updated_ms) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS("+trustedSql+") AND ((SELECT COUNT(*) FROM identity_trusted_push p "+activeSql+" WHERE p.user_id=? AND p.session_id<>? AND "+LIVE+")<3) ON CONFLICT(session_id) DO UPDATE SET endpoint=excluded.endpoint,p256dh=excluded.p256dh,auth=excluded.auth,vapid_public_key=excluded.vapid_public_key,expires_ms=excluded.expires_ms,updated_ms=excluded.updated_ms WHERE identity_trusted_push.user_id=excluded.user_id").bind(sessionId,userId,sub.endpoint,sub.p256dh,sub.auth,v.publicKey,sub.expires,time,time,userId,sessionId,iso(time),userId,sessionId,iso(time),time).run();
    const ok=result.meta?.changes===1;
    return {ok,enrolled:ok};
   }catch{return inactiveResult();}
@@ -142,14 +144,14 @@ export function createTrustedSigninPush({db,enabled=false,vapidPrivateJwk,vapidS
   try{
    // Reserve only for a fresh pending challenge, and never retry the same challenge.
    // At most 5 dispatches per account/day, >=60s spacing, <=100 globally/day, max 3 endpoints.
-   const r=await db.prepare("INSERT OR IGNORE INTO identity_push_dispatch(challenge_id,user_id,day,created_ms) SELECT id,user_id,?,? FROM identity_pending_signin WHERE user_id=? AND (? IS NULL OR id=?) AND state='pending' AND attempts<5 AND expires_ms>? AND created_ms>=? AND created_ms<=? AND EXISTS(SELECT 1 FROM identity_trusted_push p "+ACTIVE+" WHERE p.user_id=? AND p.vapid_public_key=? AND "+LIVE+") AND (SELECT COUNT(*) FROM identity_push_dispatch WHERE day=?)<100 AND (SELECT COUNT(*) FROM identity_push_dispatch WHERE user_id=? AND day=?)<5 AND NOT EXISTS(SELECT 1 FROM identity_push_dispatch WHERE user_id=? AND day>=? AND created_ms>?) ORDER BY created_ms DESC,id DESC LIMIT 1").bind(day,t,userId,challengeId??null,challengeId??null,t,t-60000,t,userId,v.publicKey,iso(t),t,day,userId,day,userId,dayOf(t-60000),t-60000).run();
+   const r=await db.prepare("INSERT OR IGNORE INTO identity_push_dispatch(challenge_id,user_id,day,created_ms) SELECT id,user_id,?,? FROM identity_pending_signin WHERE user_id=? AND (? IS NULL OR id=?) AND state='pending' AND attempts<5 AND expires_ms>? AND created_ms>=? AND created_ms<=? AND EXISTS(SELECT 1 FROM identity_trusted_push p "+activeSql+" WHERE p.user_id=? AND p.vapid_public_key=? AND "+LIVE+") AND (SELECT COUNT(*) FROM identity_push_dispatch WHERE day=?)<100 AND (SELECT COUNT(*) FROM identity_push_dispatch WHERE user_id=? AND day=?)<5 AND NOT EXISTS(SELECT 1 FROM identity_push_dispatch WHERE user_id=? AND day>=? AND created_ms>?) ORDER BY created_ms DESC,id DESC LIMIT 1").bind(day,t,userId,challengeId??null,challengeId??null,t,t-60000,t,userId,v.publicKey,iso(t),t,day,userId,day,userId,dayOf(t-60000),t-60000).run();
    if(r.meta?.changes!==1)return {accepted:0,attempted:0};
-   const rows=(await db.prepare("SELECT p.* FROM identity_trusted_push p "+ACTIVE+" WHERE p.user_id=? AND p.vapid_public_key=? AND "+LIVE+" ORDER BY p.updated_ms DESC LIMIT 3").bind(userId,v.publicKey,iso(t),t).all()).results||[];
+   const rows=(await db.prepare("SELECT p.* FROM identity_trusted_push p "+activeSql+" WHERE p.user_id=? AND p.vapid_public_key=? AND "+LIVE+" ORDER BY p.updated_ms DESC LIMIT 3").bind(userId,v.publicKey,iso(t),t).all()).results||[];
    let attempted=0,accepted=0;
    for(const row of rows.slice(0,3)){
     // Refresh owner/session binding and endpoint immediately before sending.
     const n=now();
-    const current=await db.prepare("SELECT p.* FROM identity_trusted_push p "+ACTIVE+" WHERE p.user_id=? AND p.session_id=? AND p.endpoint=? AND p.vapid_public_key=? AND "+LIVE).bind(userId,row.session_id,row.endpoint,v.publicKey,iso(n),n).first();
+    const current=await db.prepare("SELECT p.* FROM identity_trusted_push p "+activeSql+" WHERE p.user_id=? AND p.session_id=? AND p.endpoint=? AND p.vapid_public_key=? AND "+LIVE).bind(userId,row.session_id,row.endpoint,v.publicKey,iso(n),n).first();
     if(!current||n-t>15000)continue;
     attempted++;
     const result=await deliver(v,{endpoint:current.endpoint,keys:{p256dh:current.p256dh,auth:current.auth},expirationTime:current.expires_ms},fetcher,n);

@@ -26,6 +26,11 @@ on:
         required: false
         default: ""
         type: string
+      native_first:
+        description: "Optional: type NATIVE to enable reviewed DIAMOND-native account registration (requires TRUSTED)"
+        required: false
+        default: ""
+        type: string
       trusted_push:
         description: "Optional: type PUSH to enable generic encrypted Web Push (requires TRUSTED)"
         required: false
@@ -66,10 +71,11 @@ jobs:
           BETTER_AUTH_SECRET: ${{ secrets.DIAMOND_BOT_BETTER_AUTH_SECRET }}
           TRUSTED_PUSH_CONFIRMATION: ${{ inputs.trusted_push }}
           TRUSTED_SIGNIN_CONFIRMATION: ${{ inputs.trusted_signin }}
+          NATIVE_FIRST_CONFIRMATION: ${{ inputs.native_first }}
         run: |
           set -euo pipefail
-          if [[ "$TRUSTED_PUSH_CONFIRMATION" == PUSH && "$TRUSTED_SIGNIN_CONFIRMATION" != TRUSTED ]]; then
-            echo "Push requires explicit trusted sign-in activation."; exit 1
+          if [[ ( "$TRUSTED_PUSH_CONFIRMATION" == PUSH || "$NATIVE_FIRST_CONFIRMATION" == NATIVE ) && "$TRUSTED_SIGNIN_CONFIRMATION" != TRUSTED ]]; then
+            echo "Push and native first sign-up require explicit trusted sign-in activation."; exit 1
           fi
           test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "Missing GitHub variable CLOUDFLARE_ACCOUNT_ID"; exit 1; }
           test -n "$CLOUDFLARE_API_TOKEN" || { echo "Missing GitHub secret CLOUDFLARE_API_TOKEN"; exit 1; }
@@ -136,6 +142,8 @@ jobs:
           DIAMOND_TRUSTED_SIGNIN_SECRET: ${{ secrets.DIAMOND_TRUSTED_SIGNIN_SECRET }}
           DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK: ${{ secrets.DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK }}
           ENABLE_PUSH: ${{ inputs.trusted_push == 'PUSH' }}
+          ENABLE_NATIVE: ${{ inputs.native_first == 'NATIVE' }}
+          DIAMOND_NATIVE_FIRST_SECRET: ${{ secrets.DIAMOND_NATIVE_FIRST_SECRET }}
         run: |
           set -euo pipefail
           node --input-type=module <<'NODE' | npx wrangler secret bulk --config worker/wrangler.toml
@@ -143,6 +151,10 @@ jobs:
           const e=process.env,secret=e.DIAMOND_TRUSTED_SIGNIN_SECRET;
           if(typeof secret!=='string'||secret.length<32)throw Error('Missing independent trusted-device secret.');
           const out={DIAMOND_TRUSTED_SIGNIN_SECRET:secret,DIAMOND_TRUSTED_SIGNIN_ENABLED:'1'};
+          if(e.ENABLE_NATIVE==='true'){
+            if(typeof e.DIAMOND_NATIVE_FIRST_SECRET!=='string'||e.DIAMOND_NATIVE_FIRST_SECRET.length<32||e.DIAMOND_NATIVE_FIRST_SECRET===secret)throw Error('Missing independent native signup secret.');
+            Object.assign(out,{DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_NATIVE_FIRST_SECRET:e.DIAMOND_NATIVE_FIRST_SECRET});
+          }
           if(e.ENABLE_PUSH==='true'){
             const jwk=JSON.parse(e.DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK||'null');
             if(jwk?.kty!=='EC'||jwk?.crv!=='P-256'||typeof jwk.d!=='string')throw Error('Missing valid VAPID private key.');

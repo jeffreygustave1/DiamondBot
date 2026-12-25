@@ -12,7 +12,7 @@ async function mac(secret,...parts){const key=await crypto.subtle.importKey('raw
 async function codeFor(secret,id,userId){const digest=await mac(secret,'signin-code-v1',id,userId);return String(BigInt('0x'+digest)%1000000n).padStart(6,'0');}
 function randomCode(){const a=new Uint32Array(1),limit=4294000000;do{crypto.getRandomValues(a)}while(a[0]>=limit);return String(a[0]%1000000).padStart(6,'0');}
 const same=(r,origin)=>r?.headers.get('origin')===origin&&r?.headers.get('content-type')==='application/json';
-const validEmail=e=>typeof e==='string'&&e.length<=254&&/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)&&!/@diamond\.com$/i.test(e);
+const validEmail=e=>typeof e==='string'&&e.length<=254&&/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)&&!/@(?:diamond\.com|identity\.diamond\.invalid)$/i.test(e);
 const isVerified=u=>u?.emailVerified===true||u?.emailVerified===1;
 async function readBody(request,limit){
  const size=request.headers.get('content-length');if(size&&(!/^\d+$/.test(size)||Number(size)>limit))throw Error();
@@ -23,7 +23,8 @@ async function readBody(request,limit){
  const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));if(!value||typeof value!=='object'||Array.isArray(value))throw Error();return value;
 }
 const cookieOptions={secure:true,httpOnly:true,sameSite:'strict',path:'/',maxAge:300};
-export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,now=()=>Date.now()}){
+export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,nativeVerified=async()=>false,now=()=>Date.now()}){
+ const verified=async u=>isVerified(u)||!!(u?.id&&await nativeVerified(u.id));
  const configured=enabled&&typeof secret==='string'&&secret.length>=32;
  let permittedUser=null,permittedPurpose='signin',permittedEpoch=null; // only this request's actual successful challenge can grant session creation.
  const policy=async id=>await db.prepare('SELECT user_id,epoch FROM identity_signin_policy WHERE user_id=?').bind(id).first();
@@ -78,8 +79,9 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,no
    await db.prepare('DELETE FROM identity_session_grant WHERE expires_ms<=?').bind(now()).run();
    const {user,account}=await credentialFor(ctx,ctx.body.identifier,ctx.body.password);
    const activePolicy=await policy(user.id);
-   if(!isVerified(user)||!activePolicy)fail('STANDARD_SIGN_IN_REQUIRED','FORBIDDEN');
-   if(!await anyTrusted(user.id))fail('TRUSTED_DEVICE_RECOVERY_REQUIRED','FORBIDDEN');
+   if(!await verified(user)||!activePolicy)fail('STANDARD_SIGN_IN_REQUIRED','FORBIDDEN');
+   const nativePasskeyAvailable=!!await nativeVerified(user.id);
+   if(!await anyTrusted(user.id))fail(nativePasskeyAvailable?'NATIVE_PASSKEY_REQUIRED':'TRUSTED_DEVICE_RECOVERY_REQUIRED','FORBIDDEN');
    if(!await budget(await mac(secret,'rate-account',user.id),3))fail('TRY_LATER','TOO_MANY_REQUESTS');
    const id=crypto.randomUUID(),token=rand(),tokenHash=await mac(secret,'pending-token',token),stamp=await mac(secret,'password-stamp',account.password),t=now();
    const inserted=await db.batch([
@@ -94,7 +96,7 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,no
      const task=Promise.resolve().then(()=>push.notify({userId:user.id,challengeId:id})).catch(()=>null);
      if(typeof queue==='function'){try{queue(task);}catch{await task;}}else await task;
    }
-   return ctx.json({challengeRequired:true,expiresAt:t+TTL});
+   return ctx.json({challengeRequired:true,expiresAt:t+TTL,...(nativePasskeyAvailable?{nativePasskeyAvailable:true}:{})});
   }),
   diamondTrustedConfirm:createAuthEndpoint('/diamond-sign-in/confirm',{method:'POST',body:z.object({code:z.string().regex(/^\d{6}$/)})},async ctx=>{
    safeRequest(ctx);
@@ -110,7 +112,7 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,no
    }
    const user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:row.user_id}]});
    const account=await ctx.context.internalAdapter.findCredentialAccount(row.user_id);
-   if(!isVerified(user)||!account?.password||!equal(row.password_stamp,await mac(secret,'password-stamp',account.password))||(await policy(row.user_id))?.epoch!==row.policy_epoch||!await anyTrusted(row.user_id))fail('INVALID_OR_EXPIRED_CODE');
+   if(!await verified(user)||!account?.password||!equal(row.password_stamp,await mac(secret,'password-stamp',account.password))||(await policy(row.user_id))?.epoch!==row.policy_epoch||!await anyTrusted(row.user_id))fail('INVALID_OR_EXPIRED_CODE');
    const result=await db.prepare("UPDATE identity_pending_signin SET state='consumed' WHERE id=? AND token_hash=? AND state='pending' AND attempts<5 AND expires_ms>?").bind(row.id,hash,t).run();
    if(result.meta?.changes!==1)fail('INVALID_OR_EXPIRED_CODE');
    permittedUser=row.user_id;permittedEpoch=row.policy_epoch;
@@ -176,13 +178,14 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,no
   if(!configured)return json({error:'VERIFICATION_UNAVAILABLE'},503);
   if(['cross-site','same-site'].includes(request.headers.get('sec-fetch-site')) || request.headers.get('origin')&&request.headers.get('origin')!==origin)return json({error:'FORBIDDEN'},403);
   const session=await getSession(),uid=session?.user?.id,sid=session?.session?.id;
-  if(!validId(uid)||!validId(sid)||session.session.userId!==uid||!isVerified(session.user))return json({error:'VERIFIED_SESSION_REQUIRED'},401);
+  if(!validId(uid)||!validId(sid)||session.session.userId!==uid||!await verified(session.user))return json({error:'VERIFIED_SESSION_REQUIRED'},401);
   if(pathname==='/api/identity/trusted-device'&&request.method==='GET'){
    const pending=await db.prepare("SELECT 1 AS ok FROM identity_device_enrollment WHERE session_id=? AND user_id=? AND state='sent' AND attempts<5 AND expires_ms>?").bind(sid,uid,now()).first();
    const enrolled=!!await trusted(uid,sid);
    const signInPending=enrolled&&!!await db.prepare("SELECT 1 AS ok FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>? LIMIT 1").bind(uid,now()).first();
    const pushStatus=enrolled&&push?await push.status({userId:uid,sessionId:sid}):{enabled:false,enrolled:false,vapidPublicKey:''};
-   return json({eligible:validEmail(session.user.email),pending:!!pending,enrolled,signInPending,push:pushStatus});
+   const native=!!await nativeVerified(uid);
+   return json({eligible:native?enrolled:validEmail(session.user.email),pending:native?false:!!pending,enrolled,signInPending,push:pushStatus,...(native?{enrollmentMethod:'passkey'}:{})});
   }
   if(pathname==='/api/identity/sign-in-requests'&&request.method==='GET'){
    // Same-origin fetch, no cross-origin JSON or cache exposure.
