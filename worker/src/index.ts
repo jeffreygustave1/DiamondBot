@@ -111,6 +111,9 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
     const url = new URL(request.url);
+    // Detached candidate must not issue actual Cloud grants until trusted-device
+    // enforcement is verified at every issuer entry point, including direct calls.
+    if(env.APP_ORIGIN==="https://diamondcloud.pages.dev" && (url.pathname.startsWith("/api/auth/")||url.pathname.startsWith("/api/identity/")))return Response.json({error:"CLOUD_IDENTITY_RELEASE_DISABLED"},{status:503,headers:{"cache-control":"no-store"}});
     if (url.pathname === '/api/watch/catalog' && request.method === 'GET') {
       return Response.json(getWatchCatalog(), { headers: { 'cache-control': 'public, max-age=300' } });
     }

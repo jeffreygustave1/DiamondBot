@@ -27,8 +27,9 @@ cp worker/migrations/0001_initial.sql worker/migrations/0012_diamond_id.sql work
 cat > "$root/migrations/0014_fixture_only.sql" <<'SQL'
 INSERT INTO oauthClient(id,clientId,disabled,skipConsent,enableEndSession,subjectType,scopes,createdAt,updatedAt,name,uri,redirectUris,postLogoutRedirectUris,tokenEndpointAuthMethod,applicationType,grantTypes,responseTypes,requirePKCE,dpopBoundAccessTokens,referenceId)
 VALUES('cloud-canary','cloud-canary-client-00000000000000001',0,0,1,'public','["openid","profile"]',datetime('now'),datetime('now'),'Synthetic Cloud RP','https://cloud-rp.example.invalid','["https://cloud-rp.example.invalid/callback"]','["https://cloud-rp.example.invalid/logout"]','none','web','["authorization_code"]','["code"]',1,0,'fixture-only');
-CREATE TABLE cloud_fixture_pending(token_hash TEXT PRIMARY KEY,authorize_url TEXT NOT NULL,expires_at INTEGER NOT NULL);
+
 SQL
+cat staging/cloud-identity/001_pending_continuation.sql >> "$root/migrations/0014_fixture_only.sql"
 # Generate a separate config with an impossible production binding ID and no provider or bot credentials.
 node --input-type=module - "$root" <<'NODE'
 import {writeFileSync} from "node:fs";import {resolve} from "node:path";import {randomBytes} from "node:crypto";

@@ -13,7 +13,7 @@ const scopeLabels: Record<string, string> = {
   profile: 'Share your display name and profile picture',
 };
 
-export function OAuthConsentPage() {
+export function OAuthConsentPage({ cloudContinuation = false }: {cloudContinuation?: boolean} = {}) {
   const [info, setInfo] = useState<ConsentInfo | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -43,8 +43,23 @@ export function OAuthConsentPage() {
     setBusy(true);
     setError('');
     try {
-      const result = await authClient.oauth2.consent({ accept });
-      if (result.error) setError(result.error.message || 'The authorization decision could not be completed.');
+      if (!cloudContinuation) {
+        const result = await authClient.oauth2.consent({ accept });
+        if (result.error) setError(result.error.message || 'The authorization decision could not be completed.');
+      } else {
+        const params = new URLSearchParams(window.location.search);
+        const signedKeys = new Set(['sig', 'ba_param', ...params.getAll('ba_param')]);
+        const oauth_query = new URLSearchParams([...params].filter(([k]) => signedKeys.has(k))).toString();
+        const response = await fetch('/api/auth/oauth2/consent', { method: 'POST', credentials: 'same-origin', headers: {'content-type':'application/json'}, body: JSON.stringify({accept, oauth_query}) });
+        const payload = await response.json() as {url?:string,error?:string};
+        if (!response.ok || !payload.url) throw new Error(payload.error || 'This consent request could not be completed.');
+        const destination = new URL(payload.url);
+        const expected = new URL(params.get('redirect_uri') || '');
+        // Provider must validate its signed registered redirect; browser also
+        // verifies origin/path and fixed registered callback query parameters.
+        if (destination.protocol !== 'https:' || destination.origin !== expected.origin || destination.pathname !== expected.pathname || expected.hash || destination.hash || destination.username || destination.password || [...expected.searchParams].some(([k,v])=>destination.searchParams.get(k)!==v) || destination.searchParams.get('state')!==params.get('state')) throw new Error('The authorization destination could not be verified.');
+        window.location.assign(destination.href);
+      }
     } catch {
       setError('The DIAMOND identity service could not be reached. Please try again.');
     } finally {

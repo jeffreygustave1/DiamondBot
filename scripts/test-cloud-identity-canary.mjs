@@ -22,10 +22,10 @@ async function authorize({wrongVerifier=false,resumeFixture=false}={}){
  if(resumeFixture){
   const start=await req(authorizePath,{headers:{accept:"application/json"}});const startBody=start.headers.get("location")?null:await start.json().catch(()=>null);const login=new URL(start.headers.get("location")||startBody?.url||startBody?.data?.url,base);assert.equal(login.origin,base);assert.equal(login.pathname,"/sign-in");
   // Store only the actual provider-signed login redirect, not an arbitrary new URL.
-  const pending=await req("/api/identity/canary/pending",{method:"POST",body:{oauthQuery:login.search.slice(1)}});assert.equal(pending.status,200,"Provider signed request preserved before credentials; signed parameter names "+[...login.searchParams.keys()].join(","));
-  assert.equal((await req("/api/identity/canary/resume",{method:"POST",body:{}})).status,401,"No resume before existing member session");
+  const pending=await req("/api/identity/cloud/pending",{method:"POST",body:{oauthQuery:login.search.slice(1)}});assert.equal(pending.status,200,"Provider signed request preserved before credentials; signed parameter names "+[...login.searchParams.keys()].join(","));
+  assert.equal((await req("/api/identity/cloud/resume",{method:"POST",body:{}})).status,401,"No resume before existing member session");
   const returning=await requireStatus(await req("/api/auth/sign-in/username",{method:"POST",body:{username,password}}),200,"Returning username sign-in");assert.equal(returning.user.id,stableSub);
-  const resumed=await requireStatus(await req("/api/identity/canary/resume",{method:"POST",body:{}}),200,"Consume original bound authorization");authorizePath=resumed.resume;assert.equal(new URL(authorizePath,base).searchParams.get("state"),state);assert.equal(new URL(authorizePath,base).searchParams.get("nonce"),nonce);assert.equal((await req("/api/identity/canary/resume",{method:"POST",body:{}})).status,400,"Resume replay denied");
+  const resumed=await requireStatus(await req("/api/identity/cloud/resume",{method:"POST",body:{}}),200,"Consume original bound authorization");authorizePath=resumed.resume;assert.equal(new URL(authorizePath,base).searchParams.get("state"),state);assert.equal(new URL(authorizePath,base).searchParams.get("nonce"),nonce);assert.equal((await req("/api/identity/cloud/resume",{method:"POST",body:{}})).status,400,"Resume replay denied");
  }
  const response=await req(authorizePath,{headers:{accept:"application/json"}});
  const parsed=response.headers.get("location")?null:await response.json().catch(()=>null);const data=response.headers.get("location")||parsed?.url||parsed?.data?.url;

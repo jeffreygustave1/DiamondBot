@@ -1,10 +1,10 @@
 import { FormEvent, useState } from 'react';
 import { authClient } from '../lib/auth-client';
 
-type Props = { onClose: () => void };
+type Props = { onClose: () => void; onAuthenticated?: () => Promise<void> };
 type Method = 'choose' | 'email' | 'diamond';
 
-export function AuthDialog({ onClose }: Props) {
+export function AuthDialog({ onClose, onAuthenticated }: Props) {
   const [method, setMethod] = useState<Method>('choose');
   const [mode, setMode] = useState<'sign-in' | 'sign-up'>(() => window.location.pathname === '/sign-in' ? 'sign-in' : 'sign-up');
   const [name, setName] = useState('');
@@ -36,7 +36,7 @@ export function AuthDialog({ onClose }: Props) {
           setError(payload.message || payload.error || 'We could not sign in with that DIAMOND ID.');
           return;
         }
-        onClose();
+        if (onAuthenticated) await onAuthenticated(); else onClose();
         return;
       }
 
@@ -56,7 +56,7 @@ export function AuthDialog({ onClose }: Props) {
         setError(result.error.message || 'We could not complete that request.');
         return;
       }
-      onClose();
+      if (onAuthenticated) await onAuthenticated(); else onClose();
     } catch {
       setError('The Diamond identity service could not be reached. Please try again.');
     } finally {
