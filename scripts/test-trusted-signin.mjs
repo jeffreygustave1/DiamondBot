@@ -191,4 +191,3 @@ try{
  env.DIAMOND_TRUSTED_SIGNIN_ENABLED='1';
  console.log('PASS: generic encrypted push from genuine trusted session, real Better Auth signup + backup verify + independent device enrollment + pending login + trusted-only code + fresh session + no bearer + revocation + replay protection.');
 }finally{globalThis.fetch=nativeFetch;sqlite?.close();await rm(dir,{recursive:true,force:true});}
-

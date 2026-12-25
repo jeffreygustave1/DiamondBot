@@ -248,4 +248,3 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,no
  }
  return {plugin,beforeSession,handle};
 }
-

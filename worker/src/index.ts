@@ -270,7 +270,8 @@ export default {
     if(stagedIdentityPath && env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1') {
       const ip=request.headers.get('cf-connecting-ip');
       if(!ip || ip.length>64 || !env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER) return Response.json({error:'VERIFICATION_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
-      const limited=await env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER.limit({key:ip});
+      const lane=url.pathname==='/api/identity/sign-in-requests'?'inbox':url.pathname==='/api/identity/trusted-device'&&request.method==='GET'?'state':'auth';
+      const limited=await env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER.limit({key:ip+':'+lane});
       if(!limited.success) return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
     const trustedPush = createTrustedSigninPush({db:env.DB,
