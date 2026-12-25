@@ -54,6 +54,9 @@ jobs:
       - name: Verify optional linked email alias and collision protections
         run: node --experimental-sqlite scripts/test-email-alias.mjs
 
+      - name: Verify complete public sign-in identifier contract
+        run: node --test scripts/test-signin-identifier.mjs
+
       - name: Verify private verified-contact DIAMOND ID reminders
         run: node --experimental-sqlite scripts/test-id-recovery.mjs
 

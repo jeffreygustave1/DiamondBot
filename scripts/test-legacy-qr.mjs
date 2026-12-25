@@ -28,7 +28,7 @@ try{
  const {default:worker}=await import(bundle);sqlite=new DatabaseSync(join(dir,'identity.sqlite'));sqlite.exec('PRAGMA foreign_keys=ON');
  for(const f of (await readdir(join(root,'worker/migrations'))).filter(x=>x.endsWith('.sql')).sort())sqlite.exec(await readFile(join(root,'worker/migrations',f),'utf8'));
  const hits={n:0},limiter={limit:async()=>({success:true})};
- const env={DB:wrap(sqlite,hits),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_NATIVE_ONBOARDING_ENABLED:'1',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:limiter,DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:limiter,DIAMOND_QR_SIGNIN_ENABLED:'1',DIAMOND_QR_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_QR_EDGE_LIMITER:limiter,DIAMOND_LEGACY_QR_ENROLLMENT_ENABLED:'1',DIAMOND_LEGACY_QR_SECRET:randomBytes(32).toString('hex'),DIAMOND_LEGACY_QR_EDGE_LIMITER:limiter,DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid'};
+ const env={DB:wrap(sqlite,hits),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_FULL_ID_REQUIRED:'1',DIAMOND_NATIVE_ONBOARDING_ENABLED:'1',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:limiter,DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:limiter,DIAMOND_QR_SIGNIN_ENABLED:'1',DIAMOND_QR_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_QR_EDGE_LIMITER:limiter,DIAMOND_LEGACY_QR_ENROLLMENT_ENABLED:'1',DIAMOND_LEGACY_QR_SECRET:randomBytes(32).toString('hex'),DIAMOND_LEGACY_QR_EDGE_LIMITER:limiter,DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid'};
  const deliveries=[];
  globalThis.fetch=async(input,init)=>{
   assert.equal(String(input),'https://api.brevo.com/v3/smtp/email');assert.equal(init.redirect,'manual');
@@ -128,7 +128,7 @@ try{
  assert.equal(claims['https://diamondbot.pages.dev/claims/diamond_device_verified'],false);assert.ok(!('email' in claims));
  await q('inspect?request='+requester.data.requestId,{cookie:redeemed.cookie,expected:403});
  // Returning Mail OTP remains the existing policy.
- const pending=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'legacy-owner',password}});
+ const pending=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'legacy-owner@Diamond.com',password}});
  const codeRequest=(await call('/api/identity/sign-in-requests',{origin:identity,cookie})).data.requests[0];
  const ordinary=await call('/api/identity/sign-in/confirm',{origin:identity,cookie:pending.cookie,body:{code:codeRequest.code}});
  assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:ordinary.cookie})).data.user.id,uid);
@@ -139,7 +139,7 @@ try{
  await q('approve/confirm',{cookie,body:{...staleFields,credential:k.assertion(staleOpt,{counter:3})}});
  env.DIAMOND_EMAIL_VERIFICATION_ENABLED='1';
  // Actual existing lost-device recovery changes epoch and invalidates legacy passkey/approval.
- const recover=await call('/api/identity/trusted-device/recovery/start',{origin:identity,body:{identifier:'legacy-owner',password}});
+ const recover=await call('/api/identity/trusted-device/recovery/start',{origin:identity,body:{identifier:'legacy-owner@Diamond.com',password}});
  await call('/api/identity/trusted-device/recovery/confirm',{origin:identity,cookie:recover.cookie,body:{code:deliveries[3].code}});
  const replacement=await call('/api/identity/trusted-device/recovery/complete',{origin:identity,cookie:recover.cookie,body:{}});
  const replacedStatus=(await l('status',{cookie:replacement.cookie})).data;

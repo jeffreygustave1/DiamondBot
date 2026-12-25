@@ -1,6 +1,7 @@
 import { createAuthEndpoint, APIError } from 'better-auth/api';
 import { setSessionCookie } from 'better-auth/cookies';
 import { z } from 'zod';
+import { parsePublicSignInIdentifier, publicIdentifierMessage } from './identity-signin-identifier.mjs';
 const TTL=300000, ENROLL_TTL=600000, COOKIE='__Host-diamond-pending-signin', RECOVERY_COOKIE='__Host-diamond-pending-recovery', BACKUP_COOKIE='__Host-diamond-pending-backup-signin';
 const json=(x,status=200)=>Response.json(x,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
 const fail=(code,status='BAD_REQUEST')=>{throw new APIError(status,{message:code,code});};
@@ -36,7 +37,7 @@ export function createBrevoBackupSigninSender({apiKey,from,fetcher=fetch}={}){
 }
 const backupContactGuard="((?='primary' AND EXISTS(SELECT 1 FROM user WHERE id=? AND email=? AND emailVerified=1)) OR (?='alias' AND EXISTS(SELECT 1 FROM identity_verified_email_alias WHERE user_id=? AND email_normalized=? AND lookup_hash=?)))";
 const backupArgs=(uid,contact)=>[contact.kind,uid,contact.email,contact.kind,uid,contact.email,contact.aliasHash];
-export function createTrustedSignIn({db,origin,enabled,secret,send,backupSend,push,queue,nativeVerified=async()=>false,resolveEmailAlias=async()=>null,legacyQrVerified=async()=>false,now=()=>Date.now()}){
+export function createTrustedSignIn({db,origin,enabled,secret,send,backupSend,push,queue,nativeVerified=async()=>false,resolveEmailAlias=async()=>null,fullIdRequired=false,legacyQrVerified=async()=>false,now=()=>Date.now()}){
  const verified=async u=>isVerified(u)||!!(u?.id&&await nativeVerified(u.id));
  const configured=enabled&&typeof secret==='string'&&secret.length>=32;
  let permittedUser=null,permittedPurpose='signin',permittedEpoch=null; // only this request's actual successful challenge can grant session creation.
@@ -73,8 +74,9 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,backupSend,pu
   ctx.setHeader('Cache-Control','no-store');
  };
  const credentialFor=async(ctx,identifier,password,allowAlias=false)=>{
-   const input=identifier.trim().toLowerCase();
-   const ident=/^[a-z0-9._-]{3,32}@diamond\.com$/.test(input)?input.slice(0,-12):input;
+   const parsed=parsePublicSignInIdentifier(identifier,{requireFull:fullIdRequired});
+   if(parsed.error)throw new APIError('BAD_REQUEST',{code:parsed.error,message:publicIdentifierMessage(parsed.error)});
+   const ident=parsed.kind==='diamond'?parsed.username:parsed.email;
    const rateKey=await mac(secret,'rate-identifier',ident);
    if(!await budget('global',200)||!await budget(rateKey,8))fail('TRY_LATER','TOO_MANY_REQUESTS');
    let user=await ctx.context.adapter.findOne({model:'user',where:[{field:ident.includes('@')?'email':'username',value:ident}]});

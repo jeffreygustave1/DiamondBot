@@ -39,7 +39,7 @@ try{
  const pushEcdh=createECDH('prime256v1'),pushPublic=pushEcdh.generateKeys(),pushAuth=randomBytes(16),pushEndpoint='https://web.push.apple.com/NATIVE-SYNTHETIC-ONLY';
  const subscription={endpoint:pushEndpoint,expirationTime:null,keys:{p256dh:b64(pushPublic),auth:b64(pushAuth)}};
  const tasks=[];let deliveries=0,mailDeliveries=0,legacyOTP=null;
- const env={DB:wrap(sqlite),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_ACCOUNT_SETTINGS_ENABLED:'1',DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER:{limit:async()=>({success:true})},DIAMOND_ACCOUNT_SETTINGS_SECRET:randomBytes(32).toString('hex'),DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(vapidJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:cloud,DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})}};
+ const env={DB:wrap(sqlite),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_FULL_ID_REQUIRED:'1',DIAMOND_ACCOUNT_SETTINGS_ENABLED:'1',DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER:{limit:async()=>({success:true})},DIAMOND_ACCOUNT_SETTINGS_SECRET:randomBytes(32).toString('hex'),DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(vapidJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:cloud,DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})}};
  globalThis.fetch=async(input,init)=>{
   if(String(input)==='https://api.brevo.com/v3/smtp/email'){
    const payload=JSON.parse(init.body);assert.equal(payload.to[0].email,'legacyfixture@example.invalid');
@@ -89,7 +89,7 @@ try{
  await post("phone/unlink",a,{},503);
  // Create real second native signed session through passkey; revoke the linked
  // session from current trusted owner, never the current or foreign identifier.
- const returning=await call(route+"return/start",{body:{identifier:"nativefixture",password}});
+ const returning=await call(route+"return/start",{body:{identifier:"nativefixture@Diamond.com",password}});
  const b=(await call(route+"return/verify",{cookie:returning.cookie,body:makeAssertion(returning.data.options,{counter:2})})).cookie;
  await call("/api/identity/device-subscribe",{cookie:b,origin:identity,body:subscription});
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM identity_trusted_push WHERE user_id=?").get(uid).n,1);
@@ -102,7 +102,7 @@ try{
  sqlite.prepare("UPDATE identity_account_settings_attempt SET created_ms=created_ms-6000 WHERE kind='device'").run();
  await post("devices/revoke",a,{deviceId:current.id},409);
  // Another real sign-in to exercise password change session revocation.
- const returningAgain=await call(route+"return/start",{body:{identifier:"nativefixture",password}});
+ const returningAgain=await call(route+"return/start",{body:{identifier:"nativefixture@Diamond.com",password}});
  const c=(await call(route+"return/verify",{cookie:returningAgain.cookie,body:makeAssertion(returningAgain.data.options,{counter:3})})).cookie;
  // Real OAuth token issuance before password change, plus an unconsumed
  // authorization code; both must become unusable after the security transaction.
@@ -135,8 +135,8 @@ try{
  assert.notEqual((await checkInfo()).status,200);assert.notEqual((await redeem(pendingCode)).status,200);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM oauthAccessToken WHERE userId=? AND revoked IS NULL").get(uid).n,0);
 
- await call(route+"return/start",{body:{identifier:"nativefixture",password},expected:401});
- const newNative=await call(route+"return/start",{body:{identifier:"nativefixture",password:nextNative}});
+ await call(route+"return/start",{body:{identifier:"nativefixture@Diamond.com",password},expected:401});
+ const newNative=await call(route+"return/start",{body:{identifier:"nativefixture@Diamond.com",password:nextNative}});
  const fresh=(await call(route+"return/verify",{cookie:newNative.cookie,body:makeAssertion(newNative.data.options,{counter:5})})).cookie;
  assert.equal((await get("settings",fresh)).data.account.name,"Native Updated");
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM identity_native_recovery_code WHERE user_id=? AND consumed_ms IS NULL").get(uid).n,8);
@@ -161,7 +161,7 @@ try{
  sqlite.prepare("UPDATE identity_trusted_session SET created_ms=created_ms-120000 WHERE user_id=?").run(luid);
  assert.equal((await get("settings",l)).data.password.proof,"security-mail");
  await post("devices/revoke",l,{deviceId:current.id},409);
- const pending=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture",password}});
+ const pending=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password}});
  const signInCode=(await call("/api/identity/sign-in-requests",{cookie:l,origin:identity})).data.requests[0].code;
  const l2=(await call("/api/identity/sign-in/confirm",{cookie:pending.cookie,origin:identity,body:{code:signInCode,trustThisDevice:true}})).cookie;
  await call("/api/identity/trusted-device/enroll/request",{cookie:l2,origin:identity,body:{},expected:403});
@@ -195,8 +195,8 @@ try{
  await post("password/confirm",l2,{...legacyChange,code:inbox[0].code},400);
  assert.deepEqual((await post("password/confirm",l,{...legacyChange,code:inbox[0].code})).data,{ok:true,sessionsRevoked:true});
  await get("settings",l2,401);await get("settings",l);await post("password/confirm",l,{...legacyChange,code:inbox[0].code},400);
- await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture",password},expected:401});
- const legacyNew=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture",password:nextLegacy}});
+ await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password},expected:401});
+ const legacyNew=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password:nextLegacy}});
  const legacyNewCode=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:l})).data.requests[0].code;
  const legacyFresh=await call("/api/identity/sign-in/confirm",{origin:identity,cookie:legacyNew.cookie,body:{code:legacyNewCode}});
  assert.equal((await get("settings",legacyFresh.cookie)).data.account.backupEmailVerified,true);
