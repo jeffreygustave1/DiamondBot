@@ -4,6 +4,8 @@ import { setSessionCookie } from 'better-auth/cookies';
 import { z } from 'zod';
 import { isIP } from 'node:net';
 const CLOUD='https://diamondcloud.pages.dev', RP='diamondcloud.pages.dev', COOKIE='__Host-diamond-native-bootstrap', RETURN_COOKIE='__Host-diamond-native-return', RECOVERY_COOKIE='__Host-diamond-native-recovery';
+const ONBOARD_SUBJECT='Secure your DIAMOND account';
+const ONBOARD_BODY='Welcome to DIAMOND. You are signed in with limited access. Secure your account by creating a passkey and confirming it with your device PIN, fingerprint or face recognition. Once secured, future DIAMOND sign-ins use a six-digit code in DIAMOND Mail or your enrolled passkey. No outside email is required.';
 const TTL=15*60000, CHALLENGE_TTL=120000, ACTIVATION_TTL=300000;
 const sessionCookieOptions={path:'/',secure:true,httpOnly:true,sameSite:'strict'};
 const headers={'cache-control':'no-store','x-content-type-options':'nosniff'};
@@ -43,7 +45,7 @@ function networkKey(ip){
  // Temporary IPv6 interface IDs share one /64 budget.
  return 'ipv6:'+groups.slice(0,4).map(h=>parseInt(h,16).toString(16)).join(':');
 }
-export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Date.now()}){
+export function createNativeFirst({db,enabled=false,onboardingEnabled=false,secret,authOrigin,now=()=>Date.now()}){
  const configured=enabled&&typeof secret==='string'&&secret.length>=32;
  let permitEmail=null,permitNativeUser=null,permitNativePurpose=null,permitNativeEpoch=null,permitNativeCredential=null;
  // Only internal native signup may create an account in the reserved namespace.
@@ -81,17 +83,17 @@ export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Da
   const result=await db.prepare('INSERT INTO identity_native_rate(bucket,window,count) VALUES(?,?,1) ON CONFLICT(bucket,window) DO UPDATE SET count=count+1 WHERE count<?').bind(bucket,window,max).run();
   return result.meta?.changes===1;
  }
- async function reserveStart(identifier,ip){
+ async function reserveStart(identifier,ip,resume=false){
   const day=new Date(now()).toISOString().slice(0,10);
   // No account reservation until all global/network/identifier budgets are
   // durably reserved. Failed or rejected attempts consume budget safely.
   if(typeof ip!=='string'||!ip||ip.length>64)return false;
   const normalizedNetwork=networkKey(ip);if(!normalizedNetwork)return false;
-  const network=await mac(secret,'native-start-network',normalizedNetwork),name=await mac(secret,'native-start-identifier',identifier);
+  const scope=resume?'resume':'signup';const network=await mac(secret,'native-start-network',scope,normalizedNetwork),name=await mac(secret,'native-start-identifier',scope,identifier);
   const results=await db.batch([
-   db.prepare('INSERT INTO identity_native_start_budget(bucket,day,count) VALUES(?,?,1) ON CONFLICT(bucket,day) DO UPDATE SET count=count+1 WHERE count<100').bind('global',day),
-   db.prepare('INSERT INTO identity_native_start_budget(bucket,day,count) VALUES(?,?,1) ON CONFLICT(bucket,day) DO UPDATE SET count=count+1 WHERE count<10').bind(network,day),
-   db.prepare('INSERT INTO identity_native_start_budget(bucket,day,count) VALUES(?,?,1) ON CONFLICT(bucket,day) DO UPDATE SET count=count+1 WHERE count<5').bind(name,day)
+   db.prepare('INSERT INTO identity_native_start_budget(bucket,day,count) VALUES(?,?,1) ON CONFLICT(bucket,day) DO UPDATE SET count=count+1 WHERE count<?').bind(resume?'resume-global':'global',day,resume?300:100),
+   db.prepare('INSERT INTO identity_native_start_budget(bucket,day,count) VALUES(?,?,1) ON CONFLICT(bucket,day) DO UPDATE SET count=count+1 WHERE count<?').bind(network,day,resume?40:10),
+   db.prepare('INSERT INTO identity_native_start_budget(bucket,day,count) VALUES(?,?,1) ON CONFLICT(bucket,day) DO UPDATE SET count=count+1 WHERE count<?').bind(name,day,resume?12:5)
   ]);
   return results.every(x=>x.meta?.changes===1);
  }
@@ -102,14 +104,44 @@ export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Da
   const hash=await mac(secret,'native-bootstrap-v1',token);
   return await db.prepare("SELECT n.*,u.username,u.name,u.email FROM identity_native_first n JOIN session s ON s.id=n.session_id AND s.userId=n.user_id JOIN user u ON u.id=n.user_id WHERE n.token_hash=? AND n.expires_ms>? AND datetime(s.expiresAt)>datetime(?) AND u.emailVerified=0 AND lower(u.email) LIKE '%@identity.diamond.invalid'").bind(hash,now(),new Date(now()).toISOString()).first();
  };
+ const noticeFor=uid=>db.prepare('SELECT * FROM identity_native_onboarding_notice WHERE user_id=?').bind(uid).first();
+ async function noticeOwner(request,auth){
+  const provisional=await getBootstrap(request);
+  if(provisional)return {uid:provisional.user_id,provisional:true,username:provisional.username,name:provisional.name,setupState:provisional.state,expiresAt:provisional.expires_ms};
+  const session=await auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}});
+  if(!session?.user?.id||session.session?.userId!==session.user.id||!nativePlaceholder(session.user.email)||!await nativeVerified(session.user.id))return null;
+  return {uid:session.user.id,provisional:false,username:session.user.username,name:session.user.name,setupState:'activated',expiresAt:new Date(session.session.expiresAt).getTime()};
+ }
+ function noticeShape(notice){return {id:notice.notice_id,subject:notice.subject,body:notice.body,createdAt:new Date(notice.created_ms).toISOString(),isRead:notice.read_ms!=null,completed:notice.completed_ms!=null,kind:'native-account-onboarding',source:'DIAMOND Identity'};}
  async function getActivationResponse(row){
+  if(await noticeFor(row.user_id))return json({error:'FIRST_SETUP_CODE_NOT_REQUIRED'},409);
   if(row.state!=='proven'||!row.activation_id||row.activation_expires_ms<=now()||row.activation_attempts>=5)return json({error:'DEVICE_PROOF_REQUIRED'},403);
   const code=await codeFor(secret,row.activation_id,row.user_id,row.session_id);
   return json({id:row.activation_id,code,expiresAt:row.activation_expires_ms,source:'DIAMOND Identity',kind:'native-account-activation'});
  }
  async function handle(request,auth){
-  const path=new URL(request.url).pathname;
+  const url=new URL(request.url),path=url.pathname;
   if(!configured)return json({error:'NATIVE_SIGNUP_UNAVAILABLE'},503);
+  if((path.endsWith('/status')||path.endsWith('/security-notice'))&&(request.method==='GET'||request.method==='PATCH')){
+   if(url.search)return json({error:'INVALID_REQUEST'},400);
+   if(['cross-site','same-site'].includes(request.headers.get('sec-fetch-site'))||request.headers.get('origin')&&request.headers.get('origin')!==CLOUD)return json({error:'FORBIDDEN'},403);
+   const owner=await noticeOwner(request,auth);
+   if(!owner)return json({error:'NATIVE_BOOTSTRAP_REQUIRED'},401);
+   const notice=await noticeFor(owner.uid);
+   if(path.endsWith('/status')){
+    if(request.method!=='GET')return json({error:'METHOD_NOT_ALLOWED'},405);
+    return json({authenticated:true,provisional:owner.provisional,username:owner.username,name:owner.name,setupState:owner.setupState,expiresAt:owner.expiresAt,activationMethod:notice?'device':'mail-code',securityNoticeReady:!!notice});
+   }
+   if(!notice)return json({error:'NOT_FOUND'},404);
+   if(request.method==='PATCH'){
+    if(!safeOrigin(request))return json({error:'FORBIDDEN'},403);
+    let update;try{update=await bodyOf(request,256);}catch{return json({error:'INVALID_REQUEST'},400);}
+    if(Object.keys(update).join(',')!=='isRead'||typeof update.isRead!=='boolean')return json({error:'INVALID_REQUEST'},400);
+    await db.prepare('UPDATE identity_native_onboarding_notice SET read_ms=? WHERE user_id=?').bind(update.isRead?now():null,owner.uid).run();
+    return json({message:noticeShape(await noticeFor(owner.uid))});
+   }
+   return json({message:noticeShape(notice)});
+  }
   if(path.endsWith('/activation-code')&&request.method==='GET'){
    if(['cross-site','same-site'].includes(request.headers.get('sec-fetch-site'))||request.headers.get('origin')&&request.headers.get('origin')!==CLOUD)return json({error:'FORBIDDEN'},403);
    const row=await getBootstrap(request);return row?getActivationResponse(row):json({error:'NATIVE_BOOTSTRAP_REQUIRED'},401);
@@ -117,10 +149,13 @@ export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Da
   if(request.method!=='POST'||!safeOrigin(request))return json({error:'FORBIDDEN'},403);
   let fields;try{fields=await bodyOf(request);}catch{return json({error:'INVALID_REQUEST'},400);}
   const t=now();
-  if(path.endsWith('/start')){
-   if(Object.keys(fields).sort().join(',')!=='name,password,username'||typeof fields.name!=='string'||!fields.name.trim()||fields.name.length>100||typeof fields.username!=='string'||!/^[A-Za-z0-9._-]{3,32}$/.test(fields.username)||typeof fields.password!=='string'||fields.password.length<12||fields.password.length>128)return json({error:'INVALID_REQUEST'},400);
-   const username=fields.username.toLowerCase();
-   if(!await rate('native-signup-global',20)||!await reserveStart(username,request.headers.get('cf-connecting-ip')))return json({error:'TRY_LATER'},429);
+  if(path.endsWith('/start')||path.endsWith('/resume')){
+   const resume=path.endsWith('/resume');
+   if(resume?Object.keys(fields).sort().join(',')!=='identifier,password'||typeof fields.identifier!=='string'||fields.identifier.length>254:Object.keys(fields).sort().join(',')!=='name,password,username'||typeof fields.name!=='string'||!fields.name.trim()||fields.name.length>100||typeof fields.username!=='string')return json({error:'INVALID_REQUEST'},400);
+   const identifier=resume?fields.identifier.trim().toLowerCase():fields.username.toLowerCase();
+   const username=resume&&identifier.endsWith('@diamond.com')?identifier.slice(0,-12):identifier;
+   if(!/^[a-z0-9._-]{3,32}$/.test(username)||typeof fields.password!=='string'||fields.password.length<12||fields.password.length>128)return json({error:'INVALID_REQUEST'},400);
+   if(!await rate(resume?'native-resume-global':'native-signup-global',resume?40:20)||!await reserveStart(username,request.headers.get('cf-connecting-ip'),resume))return json({error:'TRY_LATER'},429);
    const context=await auth.$context;
    const existing=await context.adapter.findOne({model:'user',where:[{field:'username',value:username}]});
    let email,loginPath,input;
@@ -132,7 +167,13 @@ export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Da
     if(!credential?.password||!await context.password.verify({hash:credential.password,password:fields.password}))return json({error:'NATIVE_SIGNUP_REJECTED'},400);
     email=existing.email;loginPath='/api/auth/sign-in/username';input={username,password:fields.password};
    }else{
-    email='native-'+rand()+'@identity.diamond.invalid';loginPath='/api/auth/sign-up/email';input={name:fields.name.trim(),username,email,password:fields.password};
+    if(resume)return json({error:'NATIVE_SIGNUP_REJECTED'},400);
+    email='native-'+rand()+'@identity.diamond.invalid';
+    // Mark the new-flow choice durably before account creation. If a request
+    // fails after creating the user but before recording the notice, a retry
+    // can still resume the same v2 account without inventing a legacy OTP.
+    if(onboardingEnabled)await db.prepare('INSERT INTO identity_native_onboarding_intent(email,created_ms) VALUES(?,?)').bind(email,t).run();
+    loginPath='/api/auth/sign-up/email';input={name:fields.name.trim(),username,email,password:fields.password};
    }
    permitEmail=email;
    const url=new URL(loginPath,authOrigin);
@@ -151,13 +192,15 @@ export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Da
    // assertion is required if the previous flow had already proven a key.
    const inserted=await db.batch([
     db.prepare("UPDATE session SET token=? WHERE id=? AND userId=? AND token=? AND NOT EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=?)").bind(rand(),session.id,userId,token,userId),
-    db.prepare("INSERT INTO identity_native_first(user_id,session_id,token_hash,created_ms,expires_ms,state) SELECT ?,?,?,?,?,'created' WHERE NOT EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=?) ON CONFLICT(user_id) DO UPDATE SET session_id=excluded.session_id,token_hash=excluded.token_hash,expires_ms=excluded.expires_ms,state=CASE WHEN identity_native_first.credential_id IS NULL THEN 'created' ELSE 'registered' END,challenge=NULL,challenge_kind=NULL,challenge_expires_ms=NULL,attempts=0,activation_id=NULL,activation_expires_ms=NULL,activation_attempts=0 WHERE NOT EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=excluded.user_id)").bind(userId,session.id,hash,t,t+TTL,userId),
+    db.prepare("INSERT INTO identity_native_onboarding_notice(user_id,notice_id,created_ms,subject,body) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM identity_native_onboarding_intent WHERE email=?) AND NOT EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=?) ON CONFLICT(user_id) DO NOTHING").bind(userId,crypto.randomUUID(),t,ONBOARD_SUBJECT,ONBOARD_BODY,email,userId),
+    db.prepare("DELETE FROM identity_native_onboarding_intent WHERE email=? AND EXISTS(SELECT 1 FROM identity_native_onboarding_notice WHERE user_id=?)").bind(email,userId),
+    db.prepare("INSERT INTO identity_native_first(user_id,session_id,token_hash,created_ms,expires_ms,state,credential_id,credential_key,credential_counter) SELECT ?,?,?,?,?,CASE WHEN (SELECT credential_id FROM identity_native_onboarding_notice WHERE user_id=?) IS NOT NULL THEN 'registered' ELSE 'created' END,(SELECT credential_id FROM identity_native_onboarding_notice WHERE user_id=?),(SELECT credential_key FROM identity_native_onboarding_notice WHERE user_id=?),(SELECT credential_counter FROM identity_native_onboarding_notice WHERE user_id=?) WHERE NOT EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=?) ON CONFLICT(user_id) DO UPDATE SET session_id=excluded.session_id,token_hash=excluded.token_hash,expires_ms=excluded.expires_ms,state=CASE WHEN COALESCE(identity_native_first.credential_id,excluded.credential_id) IS NULL THEN 'created' ELSE 'registered' END,credential_id=COALESCE(identity_native_first.credential_id,excluded.credential_id),credential_key=COALESCE(identity_native_first.credential_key,excluded.credential_key),credential_counter=COALESCE(identity_native_first.credential_counter,excluded.credential_counter),challenge=NULL,challenge_kind=NULL,challenge_expires_ms=NULL,attempts=0,activation_id=NULL,activation_expires_ms=NULL,activation_attempts=0 WHERE NOT EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=excluded.user_id)").bind(userId,session.id,hash,t,t+TTL,userId,userId,userId,userId,userId),
     db.prepare("DELETE FROM session WHERE userId=? AND id<>? AND EXISTS(SELECT 1 FROM identity_native_first WHERE user_id=? AND session_id=? AND token_hash=?) AND NOT EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=?)").bind(userId,session.id,userId,session.id,hash,userId)
    ]);
-   if(inserted[0].meta?.changes!==1||inserted[1].meta?.changes!==1)return json({error:'NATIVE_SIGNUP_UNAVAILABLE'},503);
+   if(inserted[0].meta?.changes!==1||inserted[3].meta?.changes!==1)return json({error:'NATIVE_SIGNUP_UNAVAILABLE'},503);
    const resumed=await db.prepare('SELECT state FROM identity_native_first WHERE user_id=? AND token_hash=?').bind(userId,hash).first();
-   if(resumed?.state==='registered')return cookieResponse({ok:true,needsDeviceProof:true,requiresAssertion:true,expiresAt:t+TTL},bootstrap);
-   return cookieResponse({ok:true,needsDeviceProof:true,expiresAt:t+TTL},bootstrap);
+   const notice=await noticeFor(userId);
+   return cookieResponse({ok:true,signedIn:true,provisional:true,username:account.user.username||username,name:account.user.name,securityNoticeReady:!!notice,activationMethod:notice?'device':'mail-code',needsDeviceProof:true,...(resumed?.state==='registered'?{requiresAssertion:true}:{}),expiresAt:t+TTL},bootstrap);
   }
   const row=await getBootstrap(request);
   if(!row)return json({error:'NATIVE_BOOTSTRAP_REQUIRED'},401);
@@ -178,8 +221,12 @@ export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Da
    if(!result.verified||!result.registrationInfo?.userVerified)return json({error:'INVALID_DEVICE_PROOF'},400);
    const credential=result.registrationInfo.credential;
    try{
-    const changed=await db.prepare("UPDATE identity_native_first SET state='registered',credential_id=?,credential_key=?,credential_counter=?,challenge=NULL,challenge_kind=NULL,challenge_expires_ms=NULL,attempts=0 WHERE user_id=? AND session_id=? AND state='created' AND challenge=? AND challenge_expires_ms>? AND expires_ms>?").bind(credential.id,b64(credential.publicKey),credential.counter,row.user_id,row.session_id,row.challenge,t,t).run();
-    return changed.meta?.changes===1?json({ok:true,requiresAssertion:true}):json({error:'INVALID_DEVICE_PROOF'},400);
+    if(await db.prepare('SELECT 1 AS ok FROM identity_native_account WHERE credential_id=?').bind(credential.id).first())return json({error:'INVALID_DEVICE_PROOF'},400);
+    const changed=await db.batch([
+     db.prepare("UPDATE identity_native_first SET state='registered',credential_id=?,credential_key=?,credential_counter=?,challenge=NULL,challenge_kind=NULL,challenge_expires_ms=NULL,attempts=0 WHERE user_id=? AND session_id=? AND state='created' AND challenge=? AND challenge_expires_ms>? AND expires_ms>?").bind(credential.id,b64(credential.publicKey),credential.counter,row.user_id,row.session_id,row.challenge,t,t),
+     db.prepare("UPDATE identity_native_onboarding_notice SET credential_id=?,credential_key=?,credential_counter=? WHERE user_id=? AND completed_ms IS NULL AND EXISTS(SELECT 1 FROM identity_native_first WHERE user_id=? AND session_id=? AND state='registered' AND credential_id=?)").bind(credential.id,b64(credential.publicKey),credential.counter,row.user_id,row.user_id,row.session_id,credential.id)
+    ]);
+    return changed[0].meta?.changes===1?json({ok:true,requiresAssertion:true}):json({error:'INVALID_DEVICE_PROOF'},400);
    }catch{return json({error:'INVALID_DEVICE_PROOF'},400);}
   }
   if(path.endsWith('/assertion-options')){
@@ -193,9 +240,12 @@ export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Da
    // A real assertion proves possession of the key established in registration.
    let result;try{result=await verifyAuthenticationResponse({response:fields,expectedChallenge:row.challenge,expectedOrigin:CLOUD,expectedRPID:RP,requireUserVerification:true,credential:{id:row.credential_id,publicKey:unb64(row.credential_key),counter:row.credential_counter}});}catch{return json({error:'INVALID_DEVICE_PROOF'},400);}
    if(!result.verified||!result.authenticationInfo?.userVerified)return json({error:'INVALID_DEVICE_PROOF'},400);
-   const activationId=crypto.randomUUID(),expiresAt=Math.min(t+ACTIVATION_TTL,row.expires_ms);
-   const changed=await db.prepare("UPDATE identity_native_first SET state='proven',credential_counter=?,proven_ms=?,activation_id=?,activation_expires_ms=?,challenge=NULL,challenge_kind=NULL,challenge_expires_ms=NULL,attempts=0 WHERE user_id=? AND session_id=? AND state='registered' AND challenge=? AND challenge_expires_ms>? AND expires_ms>?").bind(result.authenticationInfo.newCounter,t,activationId,expiresAt,row.user_id,row.session_id,row.challenge,t,t).run();
-   return changed.meta?.changes===1?json({ok:true,activationAvailable:true,expiresAt}):json({error:'INVALID_DEVICE_PROOF'},400);
+   const notice=await noticeFor(row.user_id),activationId=notice?null:crypto.randomUUID(),expiresAt=Math.min(t+ACTIVATION_TTL,row.expires_ms);
+   const changed=await db.batch([
+    db.prepare("UPDATE identity_native_first SET state='proven',credential_counter=?,proven_ms=?,activation_id=?,activation_expires_ms=?,challenge=NULL,challenge_kind=NULL,challenge_expires_ms=NULL,attempts=0 WHERE user_id=? AND session_id=? AND state='registered' AND challenge=? AND challenge_expires_ms>? AND expires_ms>?").bind(result.authenticationInfo.newCounter,t,activationId,expiresAt,row.user_id,row.session_id,row.challenge,t,t),
+    db.prepare("UPDATE identity_native_onboarding_notice SET credential_counter=? WHERE user_id=? AND completed_ms IS NULL AND EXISTS(SELECT 1 FROM identity_native_first WHERE user_id=? AND session_id=? AND state='proven' AND proven_ms=?)").bind(result.authenticationInfo.newCounter,row.user_id,row.user_id,row.session_id,t)
+   ]);
+   return changed[0].meta?.changes===1?json({ok:true,activationAvailable:true,activationMethod:notice?'device':'mail-code',expiresAt}):json({error:'INVALID_DEVICE_PROOF'},400);
   }
   return json({error:'NOT_FOUND'},404);
  }
@@ -237,14 +287,23 @@ export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Da
   return {row,native,t,hash};
  }
  const plugin={id:'diamond-native-first',endpoints:{
-  diamondNativeActivate:createAuthEndpoint('/diamond-native/activate',{method:'POST',body:z.object({code:z.string().regex(/^\d{6}$/)}).strict()},async ctx=>{
+  diamondNativeActivate:createAuthEndpoint('/diamond-native/activate',{method:'POST',body:z.object({code:z.string().regex(/^\d{6}$/).optional()}).strict()},async ctx=>{
    safeEndpoint(ctx);
    const row=await getBootstrap(ctx.request),t=now();
    if(!row)fail('NATIVE_BOOTSTRAP_REQUIRED','UNAUTHORIZED');
    if(row.state!=='proven'||row.activation_attempts>=5||row.activation_expires_ms<=t)fail('INVALID_OR_EXPIRED_CODE');
-   const expected=await codeFor(secret,row.activation_id,row.user_id,row.session_id);
-   if(!eq(ctx.body.code,expected)){
-    await db.prepare("UPDATE identity_native_first SET activation_attempts=activation_attempts+1 WHERE user_id=? AND session_id=? AND state='proven' AND activation_attempts<5 AND activation_expires_ms>?").bind(row.user_id,row.session_id,t).run();fail('INVALID_OR_EXPIRED_CODE');
+   const notice=await noticeFor(row.user_id);
+   if(notice){
+    // V2 first sign-in is explicitly secured after actual UV proof only.
+    // No initial six-digit secret exists, and a GET/URL can never activate.
+    if(ctx.body.code!==undefined||notice.completed_ms!=null||row.activation_id!==null||notice.credential_id!==row.credential_id||notice.credential_counter!==row.credential_counter||!row.proven_ms)fail('INVALID_DEVICE_PROOF');
+   }else{
+    // Preserve actual old in-flight activation requests created before v2.
+    if(!row.activation_id)fail('INVALID_OR_EXPIRED_CODE');
+    const expected=await codeFor(secret,row.activation_id,row.user_id,row.session_id);
+    if(!eq(ctx.body.code,expected)){
+     await db.prepare("UPDATE identity_native_first SET activation_attempts=activation_attempts+1 WHERE user_id=? AND session_id=? AND state='proven' AND activation_attempts<5 AND activation_expires_ms>?").bind(row.user_id,row.session_id,t).run();fail('INVALID_OR_EXPIRED_CODE');
+    }
    }
    const nonce=rand(),recovery=await recoveryCodes(row.user_id,t);
    // Reserve activation and persist device+recovery proof atomically. Codes
@@ -254,6 +313,7 @@ export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Da
      db.prepare("INSERT INTO identity_native_account(user_id,credential_id,credential_key,credential_counter,verified_device_ms,activated_ms) SELECT user_id,credential_id,credential_key,credential_counter,proven_ms,? FROM identity_native_first WHERE user_id=? AND session_id=? AND state='activated' AND challenge=?").bind(t,row.user_id,row.session_id,nonce),
      db.prepare("INSERT INTO identity_signin_policy(user_id,enrolled_ms) SELECT user_id,? FROM identity_native_first WHERE user_id=? AND session_id=? AND state='activated' AND challenge=?").bind(t,row.user_id,row.session_id,nonce),
    ];
+   if(notice)statements.push(db.prepare("UPDATE identity_native_onboarding_notice SET completed_ms=?,read_ms=COALESCE(read_ms,?),credential_key=NULL WHERE user_id=? AND completed_ms IS NULL AND EXISTS(SELECT 1 FROM identity_native_first WHERE user_id=? AND session_id=? AND state='activated' AND challenge=?)").bind(t,t,row.user_id,row.user_id,row.session_id,nonce));
    // Conditional inserts bind exact activation nonce (no concurrent code leak).
    for(const code of recovery.codes)statements.push(db.prepare("INSERT INTO identity_native_recovery_code(user_id,code_hash,created_ms) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM identity_native_first WHERE user_id=? AND session_id=? AND state='activated' AND challenge=?)").bind(row.user_id,await mac(secret,'native-offline-recovery',row.user_id,code),t,row.user_id,row.session_id,nonce));
    const result=await db.batch(statements);
