@@ -12,6 +12,7 @@ import { createTrustedSignIn } from './identity-trusted-signin.mjs';
 import { claimLegacyId } from './identity-claim.mjs';
 import { createBrevoVerificationSender, handleEmailVerification } from './identity-email-verification.mjs';
 import { createBrevoRecoverySender, handleIdentityRecovery } from './identity-recovery.mjs';
+import { handleProfilePhoto } from './identity-profile-photo.mjs';
 
 interface Env {
   DB: D1Database;
@@ -334,6 +335,11 @@ export default {
     if(request.headers.get('cookie')?.includes('better-auth.session_token=')) {
       const ordinary=await auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}});
       if(nativePlaceholder(ordinary?.user?.email)&&!await nativeFirst.nativeVerified(ordinary.user.id))return Response.json({error:'NATIVE_DEVICE_PROOF_REQUIRED'},{status:403,headers:{'cache-control':'no-store'}});
+    }
+    if (url.pathname === '/api/identity/profile-photo') {
+      return handleProfilePhoto(request, { origin: env.APP_ORIGIN, db: env.DB,
+        getSession: () => auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } }),
+      });
     }
     const noStoreIdentity = async (r:Request) => {
       const response=await auth.handler(r);
