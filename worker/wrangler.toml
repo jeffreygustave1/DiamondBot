@@ -35,3 +35,11 @@ namespace_id = "2026122502"
   [ratelimits.simple]
   limit = 60
   period = 60
+
+# Native passkey enrollment/return/recovery is separately rate limited; flags stay off.
+[[ratelimits]]
+name = "DIAMOND_NATIVE_FIRST_RATE_LIMITER"
+namespace_id = "2026122503"
+  [ratelimits.simple]
+  limit = 40
+  period = 60
