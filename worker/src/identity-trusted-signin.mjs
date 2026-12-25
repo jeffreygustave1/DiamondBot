@@ -1,7 +1,7 @@
 import { createAuthEndpoint, APIError } from 'better-auth/api';
 import { setSessionCookie } from 'better-auth/cookies';
 import { z } from 'zod';
-const TTL=300000, ENROLL_TTL=600000, COOKIE='__Host-diamond-pending-signin', RECOVERY_COOKIE='__Host-diamond-pending-recovery';
+const TTL=300000, ENROLL_TTL=600000, COOKIE='__Host-diamond-pending-signin', RECOVERY_COOKIE='__Host-diamond-pending-recovery', BACKUP_COOKIE='__Host-diamond-pending-backup-signin';
 const json=(x,status=200)=>Response.json(x,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
 const fail=(code,status='BAD_REQUEST')=>{throw new APIError(status,{message:code,code});};
 const validId=x=>typeof x==='string'&&x.length>0&&x.length<=128;
@@ -23,7 +23,20 @@ async function readBody(request,limit){
  const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));if(!value||typeof value!=='object'||Array.isArray(value))throw Error();return value;
 }
 const cookieOptions={secure:true,httpOnly:true,sameSite:'strict',path:'/',maxAge:300};
-export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,nativeVerified=async()=>false,resolveEmailAlias=async()=>null,legacyQrVerified=async()=>false,now=()=>Date.now()}){
+// Explicit sign-in fallback: purpose-separate delivery, no recipient from caller.
+export function createBrevoBackupSigninSender({apiKey,from,fetcher=fetch}={}){
+ if(typeof apiKey!=='string'||apiKey.length<20||!validEmail(from))return null;
+ return async({email,code,requestId})=>{
+  if(!validEmail(email)||!/^\d{6}$/.test(code)||!/^[-a-f0-9]{36}$/i.test(requestId))return false;
+  try{
+   const r=await fetcher('https://api.brevo.com/v3/smtp/email',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),headers:{'api-key':apiKey,'content-type':'application/json',accept:'application/json'},body:JSON.stringify({sender:{email:from,name:'DIAMOND Identity'},to:[{email}],subject:'DIAMOND backup sign-in code',textContent:'Your DIAMOND backup sign-in code is '+code+'. It expires in 5 minutes. This signs in only and does not trust this device or remove any trusted devices. Never share this code. If you did not request it, ignore this email.',headers:{IdempotencyKey:requestId},tags:['diamond-backup-signin']})});
+   if(r.status!==201)return false;const data=await r.json();return typeof data?.messageId==='string'&&data.messageId.length>0;
+  }catch{return false;}
+ };
+}
+const backupContactGuard="((?='primary' AND EXISTS(SELECT 1 FROM user WHERE id=? AND email=? AND emailVerified=1)) OR (?='alias' AND EXISTS(SELECT 1 FROM identity_verified_email_alias WHERE user_id=? AND email_normalized=? AND lookup_hash=?)))";
+const backupArgs=(uid,contact)=>[contact.kind,uid,contact.email,contact.kind,uid,contact.email,contact.aliasHash];
+export function createTrustedSignIn({db,origin,enabled,secret,send,backupSend,push,queue,nativeVerified=async()=>false,resolveEmailAlias=async()=>null,legacyQrVerified=async()=>false,now=()=>Date.now()}){
  const verified=async u=>isVerified(u)||!!(u?.id&&await nativeVerified(u.id));
  const configured=enabled&&typeof secret==='string'&&secret.length>=32;
  let permittedUser=null,permittedPurpose='signin',permittedEpoch=null; // only this request's actual successful challenge can grant session creation.
@@ -84,7 +97,66 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    if(!isVerified(user)||user.email!==row.email||!account?.password||!equal(row.password_stamp,await mac(secret,'password-stamp',account.password))||(await policy(row.user_id))?.epoch!==row.policy_epoch)fail('INVALID_OR_EXPIRED_CODE');
    return {row,user,hash,t};
  };
+ const getBackupContact=async(user,aliasHash)=>{
+   if(!aliasHash&&isVerified(user)&&validEmail(user.email))return {kind:'primary',email:user.email,aliasHash:null};
+   const row=await db.prepare('SELECT email_normalized,lookup_hash FROM identity_verified_email_alias WHERE user_id=?').bind(user.id).first();
+   if(!row||!validEmail(row.email_normalized)||aliasHash&&aliasHash!==row.lookup_hash)return null;
+   const checked=await resolveEmailAlias(row.email_normalized);
+   return checked?.userId===user.id&&checked.lookupHash===row.lookup_hash?{kind:'alias',email:row.email_normalized,aliasHash:row.lookup_hash}:null;
+ };
+ const backupHash=(id,uid,contact,code)=>mac(secret,'backup-signin-code-v1',id,uid,contact.kind,contact.email,contact.aliasHash,code);
  const plugin={id:'diamond-trusted-signin',endpoints:{
+  diamondBackupSigninStart:createAuthEndpoint('/diamond-sign-in/backup/start',{method:'POST',body:z.object({identifier:z.string().min(3).max(254),password:z.string().min(1).max(128)}).strict()},async ctx=>{
+   safeRequest(ctx);if(typeof backupSend!=='function')fail('BACKUP_SIGN_IN_UNAVAILABLE','SERVICE_UNAVAILABLE');
+   await db.prepare('DELETE FROM identity_signin_budget WHERE rowid IN (SELECT rowid FROM identity_signin_budget WHERE window<? LIMIT 200)').bind(Math.floor(now()/60000)-10).run();
+   const {user,account,aliasHash}=await credentialFor(ctx,ctx.body.identifier,ctx.body.password,true);
+   const activePolicy=await policy(user.id);
+   if(!await verified(user)||!activePolicy)fail('BACKUP_SIGN_IN_UNAVAILABLE','FORBIDDEN');
+   const contact=await getBackupContact(user,aliasHash);
+   if(!contact)fail('BACKUP_SIGN_IN_UNAVAILABLE','FORBIDDEN');
+   if(!await budget(await mac(secret,'backup-signin-rate',user.id),2))fail('TRY_LATER','TOO_MANY_REQUESTS');
+   const id=crypto.randomUUID(),token=rand(),tokenHash=await mac(secret,'backup-signin-token',token),stamp=await mac(secret,'password-stamp',account.password),code=randomCode(),t=now(),day=new Date(t).toISOString().slice(0,10);
+   const codeHash=await backupHash(id,user.id,contact,code);
+   await db.prepare('DELETE FROM identity_backup_signin WHERE rowid IN (SELECT rowid FROM identity_backup_signin WHERE day<? LIMIT 100)').bind(new Date(t-8*86400000).toISOString().slice(0,10)).run();
+   const result=await db.batch([
+    db.prepare('INSERT OR IGNORE INTO identity_email_budget(day,reserved_count) VALUES(?,0)').bind(day),
+    db.prepare("INSERT INTO identity_backup_signin(id,user_id,token_hash,password_stamp,policy_epoch,contact_kind,email,alias_hash,code_hash,created_ms,expires_ms,day,state) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'reserved' WHERE (SELECT reserved_count FROM identity_email_budget WHERE day=?)<200 AND (SELECT COUNT(*) FROM identity_backup_signin WHERE day=?)<100 AND (SELECT COUNT(*) FROM identity_backup_signin WHERE user_id=? AND day=?)<3 AND NOT EXISTS(SELECT 1 FROM identity_backup_signin WHERE user_id=? AND day=? AND created_ms>?) AND EXISTS(SELECT 1 FROM identity_signin_policy WHERE user_id=? AND epoch=?) AND EXISTS(SELECT 1 FROM account WHERE id=? AND userId=? AND password=?) AND "+backupContactGuard).bind(id,user.id,tokenHash,stamp,activePolicy.epoch,contact.kind,contact.email,contact.aliasHash,codeHash,t,t+TTL,day,day,day,user.id,day,user.id,day,t-60000,user.id,activePolicy.epoch,account.id,user.id,account.password,...backupArgs(user.id,contact)),
+    db.prepare("UPDATE identity_email_budget SET reserved_count=reserved_count+1 WHERE day=? AND EXISTS(SELECT 1 FROM identity_backup_signin WHERE id=? AND state='reserved')").bind(day,id)
+   ]);
+   if(result.slice(1).some(x=>x.meta?.changes!==1))fail('TRY_LATER','TOO_MANY_REQUESTS');
+   const sent=await backupSend({email:contact.email,code,requestId:id});
+   const saved=await db.prepare("UPDATE identity_backup_signin SET state=? WHERE id=? AND state='reserved'").bind(sent?'sent':'failed',id).run();
+   if(!sent||saved.meta?.changes!==1)fail('DELIVERY_UNAVAILABLE','SERVICE_UNAVAILABLE');
+   ctx.setCookie(BACKUP_COOKIE,token,cookieOptions);
+   return ctx.json({accepted:true,expiresAt:t+TTL});
+  }),
+  diamondBackupSigninConfirm:createAuthEndpoint('/diamond-sign-in/backup/confirm',{method:'POST',body:z.object({code:z.string().regex(/^\d{6}$/)}).strict()},async ctx=>{
+   safeRequest(ctx);if(typeof backupSend!=='function')fail('BACKUP_SIGN_IN_UNAVAILABLE','SERVICE_UNAVAILABLE');
+   const token=ctx.getCookie(BACKUP_COOKIE);
+   if(typeof token!=='string'||!/^[a-f0-9]{64}$/.test(token))fail('INVALID_OR_EXPIRED_CODE');
+   const hash=await mac(secret,'backup-signin-token',token),t=now();
+   const row=await db.prepare("SELECT * FROM identity_backup_signin WHERE token_hash=? AND state='sent' AND attempts<5 AND expires_ms>?").bind(hash,t).first();
+   if(!row)fail('INVALID_OR_EXPIRED_CODE');
+   const contact={kind:row.contact_kind,email:row.email,aliasHash:row.alias_hash};
+   const submitted=await backupHash(row.id,row.user_id,contact,ctx.body.code);
+   if(!equal(submitted,row.code_hash)){
+    await db.prepare("UPDATE identity_backup_signin SET attempts=attempts+1 WHERE id=? AND state='sent' AND attempts<5 AND expires_ms>?").bind(row.id,t).run();fail('INVALID_OR_EXPIRED_CODE');
+   }
+   const user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:row.user_id}]});
+   const account=await ctx.context.internalAdapter.findCredentialAccount(row.user_id);
+   if(!await verified(user)||!account?.password||!equal(row.password_stamp,await mac(secret,'password-stamp',account.password))||(await policy(row.user_id))?.epoch!==row.policy_epoch)fail('INVALID_OR_EXPIRED_CODE');
+   const current=await getBackupContact(user,contact.aliasHash);
+   if(!current||current.kind!==contact.kind||current.email!==contact.email||current.aliasHash!==contact.aliasHash)fail('INVALID_OR_EXPIRED_CODE');
+   const consumed=await db.prepare("UPDATE identity_backup_signin SET state='consumed' WHERE id=? AND token_hash=? AND state='sent' AND attempts<5 AND expires_ms>? AND code_hash=? AND EXISTS(SELECT 1 FROM identity_signin_policy WHERE user_id=? AND epoch=?) AND EXISTS(SELECT 1 FROM account WHERE id=? AND userId=? AND password=?) AND "+backupContactGuard).bind(row.id,hash,t,submitted,row.user_id,row.policy_epoch,account.id,row.user_id,account.password,...backupArgs(row.user_id,contact)).run();
+   if(consumed.meta?.changes!==1)fail('INVALID_OR_EXPIRED_CODE');
+   // Ordinary authenticated session only; deliberately no trust/recovery grant.
+   permittedUser=row.user_id;permittedEpoch=row.policy_epoch;permittedPurpose='signin';
+   const session=await ctx.context.internalAdapter.createSession(row.user_id,false);
+   if(!session)fail('BACKUP_SIGN_IN_UNAVAILABLE','SERVICE_UNAVAILABLE');
+   await setSessionCookie(ctx,{session,user});ctx.setCookie(BACKUP_COOKIE,'',{...cookieOptions,maxAge:0});
+   return ctx.json({ok:true});
+  }),
+
   diamondTrustedStart:createAuthEndpoint('/diamond-sign-in/start',{method:'POST',body:z.object({identifier:z.string().min(3).max(254),password:z.string().min(1).max(128)})},async ctx=>{
    safeRequest(ctx);
    await db.prepare('DELETE FROM identity_signin_budget WHERE rowid IN (SELECT rowid FROM identity_signin_budget WHERE window<? LIMIT 200)').bind(Math.floor(now()/60000)-10).run();
