@@ -52,7 +52,8 @@ Authentication header discloses only the VAPID public key and service JWT. Netwo
 are only to canonical provider HTTPS PushSubscription endpoints (Apple's documented
 `*.push.apple.com`, FCM `/fcm/send/<token>`, Mozilla updates push `/wpush/v[123]/<token>`).
 Reject IPs, arbitrary domains, explicit ports, userinfo, encodings/query fragments and redirects.
-TLS uses the Worker standard fetch runtime. Extend allowlist deliberately only after official
+TLS uses the Worker standard fetch runtime. Fetch uses redirect: manual (supported by the
+2026-08-04 compatibility date), rejects every 3xx, and never follows or reads Location. Extend allowlist deliberately only after official
 provider documentation and tests; no DNS-resolved custom hosts. 60s TTL, one topic, no retries,
 5s deadline per delivery, at most three live subscriptions per owner. A challenge dispatch is
 reserved once, at most five/account/day (60s cooldown) and 100 globally/day, bounded to three

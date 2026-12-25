@@ -86,9 +86,12 @@ async function deliver(vapid,raw,fetcher,now){
  try{
   const sub=await subscriptionOf(raw,now),endpoint=trustedPushEndpoint(sub.endpoint);
   const body=await encryptedPayload(sub,vapid);
-  const response=await fetcher(endpoint.href,{method:"POST",redirect:"error",credentials:"omit",signal:AbortSignal.timeout(5000),
+  const response=await fetcher(endpoint.href,{method:"POST",redirect:"manual",credentials:"omit",signal:AbortSignal.timeout(5000),
    headers:{Authorization:await authorization(vapid,endpoint,now),TTL:"60",Urgency:"normal",Topic:"diamond-signin","Content-Encoding":"aes128gcm","Content-Type":"application/octet-stream"},body});
   // Never parse/log provider bodies or endpoints. No retries: uncertain delivery still consumes reservation.
+  // Older Workers compatibility dates support manual, not redirect:"error".
+  // Explicitly reject redirect responses; never inspect or forward their Location.
+  if(response.status>=300&&response.status<400)return "unavailable";
   if(response.status===404||response.status===410)return "expired";
   return response.status===201?"accepted":"unavailable";
  }catch{return "unavailable";}

@@ -34,7 +34,7 @@ function checkPayload(request,vapid,sub,now){
  assert.deepEqual(JSON.parse(decode(claims)),{aud:new URL(sub.subscription.endpoint).origin,exp:Math.floor(now/1000)+300,sub:"https://diamondcloud.pages.dev"});
  assert.deepEqual(decode(key),Buffer.concat([Buffer.from([4]),decode(vapid.x),decode(vapid.y)]));
  assert.ok(verify("sha256",Buffer.from(header+"."+claims),{key:createPublicKey({key:{kty:"EC",crv:"P-256",x:vapid.x,y:vapid.y},format:"jwk"}),dsaEncoding:"ieee-p1363"},decode(signature)));
- assert.equal(headers.TTL,"60");assert.equal(headers.Topic,"diamond-signin");assert.equal(headers["Content-Encoding"],"aes128gcm");assert.equal(request.redirect,"error");assert.equal(request.credentials,"omit");
+ assert.equal(headers.TTL,"60");assert.equal(headers.Topic,"diamond-signin");assert.equal(headers["Content-Encoding"],"aes128gcm");assert.equal(request.redirect,"manual");assert.equal(request.credentials,"omit");
  const encrypted=Buffer.from(body),salt=encrypted.subarray(0,16);
  assert.equal(encrypted.readUInt32BE(16),4096);assert.equal(encrypted[20],65);
  const serverKey=encrypted.subarray(21,86),ciphertext=encrypted.subarray(86);
@@ -77,7 +77,7 @@ test("disabled or invalid VAPID, invalid key bytes, unverified owner and untrust
 test("fanout, owner isolation, stale provider subscription cleanup, revoked session and no retries",async()=>{
  const f=fixture(),vapid=await subkey();f.user("alice");f.user("bob");
  const statuses=new Map();const seen=[];
- const api=createTrustedSigninPush({db:f.db,enabled:true,vapidPrivateJwk:vapid,vapidSubject:"https://diamondcloud.pages.dev",now:f.now,fetcher:async(url,init)=>{seen.push(url);assert.equal(init.redirect,"error");return new Response(null,{status:statuses.get(url)||201});}});
+ const api=createTrustedSigninPush({db:f.db,enabled:true,vapidPrivateJwk:vapid,vapidSubject:"https://diamondcloud.pages.dev",now:f.now,fetcher:async(url,init)=>{seen.push(url);assert.equal(init.redirect,"manual");return new Response(null,{status:statuses.get(url)||201});}});
  const a=[0,1,2,3].map(i=>newSub("https://web.push.apple.com/SYNTHETIC-"+i));
  const bob=newSub("https://updates.push.services.mozilla.com/wpush/v2/SYNTHETIC-BOB");
  for(let i=0;i<4;i++){f.session("alice","a"+i);assert.equal((await api.subscribe({userId:"alice",sessionId:"a"+i,subscription:a[i].subscription})).ok,i<3);}
@@ -99,7 +99,7 @@ test("fanout, owner isolation, stale provider subscription cleanup, revoked sess
 test("pending age, global and daily owner quotas are durable; no retry on redirect/error",async()=>{
  const f=fixture(),vapid=await subkey(),sub=newSub(),seen=[];
  f.user("alice");f.session("alice","a");
- const api=createTrustedSigninPush({db:f.db,enabled:true,vapidPrivateJwk:vapid,vapidSubject:"https://diamondcloud.pages.dev",now:f.now,fetcher:async(url,init)=>{seen.push(url);assert.equal(init.redirect,"error");throw Error("redirect or transient network error");}});
+ const api=createTrustedSigninPush({db:f.db,enabled:true,vapidPrivateJwk:vapid,vapidSubject:"https://diamondcloud.pages.dev",now:f.now,fetcher:async(url,init)=>{seen.push(url);assert.equal(init.redirect,"manual");return new Response(null,{status:302,headers:{location:"https://private.example.invalid/never-follow"}});}});
  assert.equal((await api.subscribe({userId:"alice",sessionId:"a",subscription:sub.subscription})).ok,true);
  f.pending("alice","one");
  const denied=await api.notify({userId:"alice"});assert.deepEqual(denied,{accepted:0,attempted:1});
