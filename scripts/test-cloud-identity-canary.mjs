@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {createHash,randomBytes,createPublicKey,verify} from "node:crypto";
-const base="http://127.0.0.1:18791",issuer=base+"/api/auth",rp="https://cloud-rp.example.invalid",callback=rp+"/callback",clientId="cloud-canary-client-00000000000000001";
+const base="https://127.0.0.1:18791",issuer=base+"/api/auth",rp="https://cloud-rp.example.invalid",callback=rp+"/callback",clientId="cloud-canary-client-00000000000000001";
 const jar=new Map(),username="cloud-canary-"+randomBytes(5).toString("hex"),password=randomBytes(32).toString("base64url"),email=username+"@example.invalid";
 const random=()=>randomBytes(32).toString("base64url");
 async function req(path,{method="GET",body,authenticated=true,headers={}}={}){

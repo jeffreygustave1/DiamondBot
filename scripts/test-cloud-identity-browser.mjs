@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import {randomBytes,createHash} from "node:crypto";
 import {chromium} from "playwright";
-const base="http://127.0.0.1:18791",rp="https://cloud-rp.example.invalid",callback=rp+"/callback",clientId="cloud-canary-client-00000000000000001";
+const base="https://127.0.0.1:18791",rp="https://cloud-rp.example.invalid",callback=rp+"/callback",clientId="cloud-canary-client-00000000000000001";
 const random=()=>randomBytes(32).toString("base64url"),username="browser-canary-"+randomBytes(4).toString("hex"),password=random(),email=username+"@example.invalid";
-const browser=await chromium.launch({headless:true});
+const browser=await chromium.launch({headless:true,env:{...process.env,HOME:process.env.CLOUD_FIXTURE_BROWSER_HOME}});
 try{
  const page=await browser.newPage();let callbackURL=null,foreign=[];
  await page.route("**/*",async route=>{
@@ -22,7 +22,7 @@ try{
  await page.goto(base+"/api/auth/oauth2/authorize?"+params);assert.equal(new URL(page.url()).pathname,"/sign-in");
  // The original signed URL is stored by server; do not put it in localStorage.
  const pending=await page.evaluate(async()=>{const r=await fetch("/api/identity/canary/pending",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({oauthQuery:location.search.slice(1)})});return r.status;});assert.equal(pending,200);
- const pendingCookie=(await page.context().cookies()).find(c=>c.name==="cloud_fixture_pending");assert.ok(pendingCookie?.httpOnly);assert.equal(await page.evaluate(()=>document.cookie.includes("cloud_fixture_pending")),false);
+ const pendingCookie=(await page.context().cookies()).find(c=>c.name==="cloud_fixture_pending");assert.ok(pendingCookie?.httpOnly);assert.equal(pendingCookie.secure,true);assert.equal(pendingCookie.sameSite,"Strict");assert.equal(await page.evaluate(()=>document.cookie.includes("cloud_fixture_pending")),false);
  assert.equal(await page.evaluate(async()=>(await fetch("/api/identity/canary/resume",{method:"POST",headers:{"content-type":"application/json"},body:"{}"})).status),401);
  await page.fill("#username",username);await page.fill("#password",password);
  await page.evaluate(()=>{document.querySelector("#submit").onclick=async()=>{

@@ -1,6 +1,6 @@
 // Isolated Cloud-origin canary only. No production route or real account.
 import {verifyOAuthQueryParams} from "@better-auth/oauth-provider";
-const origin="http://127.0.0.1:18791", clientId="cloud-canary-client-00000000000000001", redirectUri="https://cloud-rp.example.invalid/callback";
+const origin="https://127.0.0.1:18791", clientId="cloud-canary-client-00000000000000001", redirectUri="https://cloud-rp.example.invalid/callback";
 const fixedPath="/api/auth/oauth2/authorize", cookieName="cloud_fixture_pending";
 const required=["response_type","client_id","redirect_uri","scope","state","nonce","code_challenge","code_challenge_method"];
 const die=(status:number)=>Response.json({error:"CANARY_CONTINUATION_DENIED"},{status,headers:{"cache-control":"no-store"}});
@@ -26,9 +26,8 @@ export async function cloudCanaryContinuation(request:Request,env:any,auth:any):
   const token=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,"0")).join("");
   await env.DB.prepare("DELETE FROM cloud_fixture_pending WHERE expires_at<=?").bind(Date.now()).run();
   await env.DB.prepare("INSERT INTO cloud_fixture_pending(token_hash,authorize_url,expires_at) VALUES(?,?,?)").bind(await digest(token),redirect.toString(),Date.now()+120000).run();
-  // Secure is required on production HTTPS; this exact loopback-only fixture
-  // deliberately uses HTTP and cannot be promoted as a production handler.
-  return Response.json({ready:true},{headers:{"cache-control":"no-store","set-cookie":cookieName+"="+token+"; Path=/api/identity/canary; HttpOnly; SameSite=Strict; Max-Age=120"}});
+  // This HTTPS-only fixture cookie is host-scoped, expiring, HttpOnly and Secure.
+  return Response.json({ready:true},{headers:{"cache-control":"no-store","set-cookie":cookieName+"="+token+"; Path=/api/identity/canary; Secure; HttpOnly; SameSite=Strict; Max-Age=120"}});
  }
  if(u.pathname.endsWith("/resume")){
   const session=await auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}});
@@ -38,7 +37,7 @@ export async function cloudCanaryContinuation(request:Request,env:any,auth:any):
   const row=await env.DB.prepare("DELETE FROM cloud_fixture_pending WHERE token_hash=? AND expires_at>? RETURNING authorize_url").bind(await digest(cookie),Date.now()).first();
   if(!row)return die(400);
   const next=new URL(String(row.authorize_url));if(next.origin!==origin||next.pathname!==fixedPath)return die(400);
-  return Response.json({resume:next.pathname+next.search},{headers:{"cache-control":"no-store","set-cookie":cookieName+"=; Path=/api/identity/canary; HttpOnly; SameSite=Strict; Max-Age=0"}});
+  return Response.json({resume:next.pathname+next.search},{headers:{"cache-control":"no-store","set-cookie":cookieName+"=; Path=/api/identity/canary; Secure; HttpOnly; SameSite=Strict; Max-Age=0"}});
  }
  return die(404);
 }
