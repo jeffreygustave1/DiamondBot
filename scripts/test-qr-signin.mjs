@@ -166,7 +166,7 @@ try{
  assert.ok(listed.devices.some(d=>!d.trusted));assert.ok(listed.devices.some(d=>d.trusted&&d.current));assert.equal(listed.nextCursor,null);
  const bSelf=(await listing(nativeB.cookie)).data.devices.find(d=>d.current);
  const aSelf=listed.devices.find(d=>d.current);
- assert.ok(bSelf.trusted&&!bSelf.locked);assert.equal(bSelf.label,'Windows device');assert.ok(!JSON.stringify(listed).includes(bob.uid));assert.ok(!JSON.stringify(listed).includes('192.0.2.66'));
+ assert.ok(bSelf.trusted&&!bSelf.locked);assert.equal(bSelf.label,'Windows computer');assert.ok(!JSON.stringify(listed).includes(bob.uid));assert.ok(!JSON.stringify(listed).includes('192.0.2.66'));
  const doDevice=(action,deviceId,currentPassword=password,cookie=bob.cookie,expected=200)=>call(managed+'/'+action,{origin:identity,cookie,body:{deviceId,currentPassword},expected});
  await doDevice('lock',aSelf.id,password,bob.cookie,409);
  await doDevice('lock',bSelf.id,password,capped.cookie,403);
