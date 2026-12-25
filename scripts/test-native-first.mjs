@@ -186,7 +186,7 @@ try{
  assert.equal(pending.data.challengeRequired,true);assert.equal(pending.data.nativePasskeyAvailable,true);assert.equal(deliveries,1);
  assert.equal((await call('/api/identity/trusted-device',{cookie:nativeSession,origin:identity})).data.signInPending,true);
  const request=(await call('/api/identity/sign-in-requests',{origin:identity,cookie:nativeSession})).data.requests[0];
- const returned=await call('/api/identity/sign-in/confirm',{origin:identity,cookie:pending.cookie,body:{code:request.code}});
+ const returned=await call('/api/identity/sign-in/confirm',{origin:identity,cookie:pending.cookie,body:{code:(await call("/api/identity/sign-in-requests/decision",{origin:identity,cookie:nativeSession,body:{id:request.id,decision:"allow"}})).data.code}});
  assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:returned.cookie})).data.user.id,row.id);
  sqlite.prepare("UPDATE session SET expiresAt=? WHERE id IN (SELECT session_id FROM identity_trusted_session WHERE user_id=?)").run(new Date(Date.now()-1000).toISOString(),row.id);
  const noDevice=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'nativefixture@Diamond.com',password},expected:403});assert.equal(noDevice.data.code,'NATIVE_PASSKEY_REQUIRED');

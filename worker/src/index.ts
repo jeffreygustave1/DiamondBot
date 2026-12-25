@@ -11,7 +11,7 @@ import { createQrSignIn, qrSecretReady } from './identity-qr-signin.mjs';
 import { createInternalMail, mailKeyReady } from './identity-internal-mail.mjs';
 import { createNativeFirst, nativePlaceholder } from './identity-native-first.mjs';
 import { createTrustedSigninPush } from './identity-trusted-push.mjs';
-import { createTrustedSignIn, createBrevoBackupSigninSender } from './identity-trusted-signin.mjs';
+import { createTrustedSignIn, createBrevoBackupSigninSender, coarseSignInLocation } from './identity-trusted-signin.mjs';
 import { claimLegacyId } from './identity-claim.mjs';
 import { createBrevoVerificationSender, handleEmailVerification } from './identity-email-verification.mjs';
 import { createBrevoRecoverySender, handleIdentityRecovery } from './identity-recovery.mjs';
@@ -327,7 +327,7 @@ export default {
       if(typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET!=='string'||env.DIAMOND_TRUSTED_SIGNIN_SECRET.length<32||typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit!=='function')return Response.json({error:'VERIFICATION_UNAVAILABLE'},{status:503,headers});
       return Response.json({trustedSignInEnabled:true,additiveTrustEnabled:true,backupSignInEnabled:!!backupSigninSender},{headers});
     }
-    const stagedIdentityPath = /^\/api\/identity\/(sign-in\/(start|confirm|backup\/(start|confirm))|sign-in-requests|trusted-device(?:\/.*)?|device-(subscribe|unsubscribe))$/.test(url.pathname)
+    const stagedIdentityPath = /^\/api\/identity\/(sign-in\/(start|confirm|backup\/(start|confirm))|sign-in-requests(?:\/decision)?|trusted-device(?:\/.*)?|device-(subscribe|unsubscribe))$/.test(url.pathname)
       || /^\/api\/auth\/diamond-sign-in\//.test(url.pathname);
     if(stagedIdentityPath && env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1') {
       const ip=request.headers.get('cf-connecting-ip');
@@ -402,7 +402,7 @@ export default {
       vapidPrivateJwk:env.DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK,
       vapidSubject:env.DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT,
     });
-    const trustedSignin = createTrustedSignIn({resolveEmailAlias,fullIdRequired:env.DIAMOND_FULL_ID_REQUIRED==='1',nativeVerified:nativeFirst.nativeVerified,legacyQrVerified:async uid=>!!await legacyQr.credentialFor(uid),push:trustedPush,queue:typeof ctx?.waitUntil==='function' ? (task:Promise<unknown>)=>ctx.waitUntil(task) : undefined,db:env.DB,origin:env.APP_ORIGIN,
+    const trustedSignin = createTrustedSignIn({networkLocation:coarseSignInLocation((request as Request & {cf?: unknown}).cf),resolveEmailAlias,fullIdRequired:env.DIAMOND_FULL_ID_REQUIRED==='1',nativeVerified:nativeFirst.nativeVerified,legacyQrVerified:async uid=>!!await legacyQr.credentialFor(uid),push:trustedPush,queue:typeof ctx?.waitUntil==='function' ? (task:Promise<unknown>)=>ctx.waitUntil(task) : undefined,db:env.DB,origin:env.APP_ORIGIN,
       enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1',secret:env.DIAMOND_TRUSTED_SIGNIN_SECRET,backupSend:backupSigninSender,
       send:env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1' ? createBrevoVerificationSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}) : null,
     });
@@ -473,7 +473,7 @@ export default {
       forwarded.pathname = url.pathname.replace('/api/identity/sign-in/', '/api/auth/diamond-sign-in/');
       return noStoreIdentity(new Request(forwarded,request));
     }
-    if (['/api/identity/trusted-device','/api/identity/sign-in-requests','/api/identity/trusted-device/enroll/request','/api/identity/trusted-device/enroll/confirm','/api/identity/device-subscribe','/api/identity/device-unsubscribe'].includes(url.pathname)) {
+    if (['/api/identity/trusted-device','/api/identity/sign-in-requests','/api/identity/sign-in-requests/decision','/api/identity/trusted-device/enroll/request','/api/identity/trusted-device/enroll/confirm','/api/identity/device-subscribe','/api/identity/device-unsubscribe'].includes(url.pathname)) {
       return trustedSignin.handle(request,()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}));
     }
     if(/^\/api\/auth\/oauth2\/(authorize|consent|continue)\/?$/.test(url.pathname)) {

@@ -168,7 +168,8 @@ try{
  assert.equal((await get("settings",l)).data.password.proof,"security-mail");
  await post("devices/revoke",l,{deviceId:current.id},409);
  const pending=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password}});
- const signInCode=(await call("/api/identity/sign-in-requests",{cookie:l,origin:identity})).data.requests[0].code;
+ const signInCodeRequest=(await call("/api/identity/sign-in-requests",{cookie:l,origin:identity})).data.requests[0];
+ const signInCode=(await call("/api/identity/sign-in-requests/decision",{cookie:l,origin:identity,body:{id:signInCodeRequest.id,decision:"allow"}})).data.code;
  const l2=(await call("/api/identity/sign-in/confirm",{cookie:pending.cookie,origin:identity,body:{code:signInCode,trustThisDevice:true}})).cookie;
  await call("/api/identity/trusted-device/enroll/request",{cookie:l2,origin:identity,body:{},expected:403});
  sqlite.prepare("UPDATE identity_trusted_session SET created_ms=created_ms-120000 WHERE user_id=?").run(luid);
@@ -180,7 +181,7 @@ try{
  const aCodes=(await call("/api/identity/sign-in-requests",{cookie:l,origin:identity})).data.requests;
  const bCodes=(await call("/api/identity/sign-in-requests",{cookie:l2,origin:identity})).data.requests;
  assert.deepEqual(aCodes,bCodes);assert.equal(aCodes.length,1);
- const legacyC=await call("/api/identity/sign-in/confirm",{cookie:pendingC.cookie,origin:identity,body:{code:aCodes[0].code}});
+ const legacyC=await call("/api/identity/sign-in/confirm",{cookie:pendingC.cookie,origin:identity,body:{code:(await call("/api/identity/sign-in-requests/decision",{cookie:l,origin:identity,body:{id:aCodes[0].id,decision:"allow"}})).data.code}});
  assert.deepEqual(legacyC.data,{ok:true});
  const cState=(await call("/api/identity/trusted-device",{cookie:legacyC.cookie,origin:identity})).data;
  assert.equal(cState.enrolled,false);assert.equal(cState.enrollmentMethod,"existing-trusted");assert.equal(cState.hasTrustedDevices,true);
@@ -225,7 +226,8 @@ try{
  await get("settings",l2,401);await get("settings",l);await post("password/confirm",l,{...legacyChange,code:inbox[0].code},400);
  await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password},expected:401});
  const legacyNew=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password:nextLegacy}});
- const legacyNewCode=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:l})).data.requests[0].code;
+ const legacyNewCodeRequest=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:l})).data.requests[0];
+ const legacyNewCode=(await call("/api/identity/sign-in-requests/decision",{origin:identity,cookie:l,body:{id:legacyNewCodeRequest.id,decision:"allow"}})).data.code;
  const legacyFresh=await call("/api/identity/sign-in/confirm",{origin:identity,cookie:legacyNew.cookie,body:{code:legacyNewCode}});
  assert.equal((await get("settings",legacyFresh.cookie)).data.account.backupEmailVerified,true);
  // Disable rollout fails closed without leaking state.
