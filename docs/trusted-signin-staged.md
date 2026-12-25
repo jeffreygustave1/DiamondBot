@@ -50,3 +50,34 @@ returning/QR capability. The trusted device status includes
 `existing-trusted`, `passkey`). Security Mail sign-in-request response includes
 serverTime in epoch milliseconds for clock-independent display. Not a
 replacement for server-enforced expiry.
+
+### Optional backup-email sign-in (separate from lost-device recovery)
+Enable only after migration `0030_identity_backup_signin.sql`, existing trusted
+sign-in and existing verified Brevo sender are active, via
+`DIAMOND_BACKUP_SIGNIN_ENABLED=1`. Sign-in capability advertises
+`backupSignInEnabled:true` only with available configuration. No new key or
+provider required.
+
+POST `/api/identity/sign-in/backup/start` accepts exactly
+`{identifier,password}`; the member explicitly chooses this alternative.
+Credential validation uses existing account and identifier limits. Only a
+previously externally verified primary address or explicitly verified current
+linked alias is eligible; no client recipient/address field, no placeholder,
+no account existence or destination disclosed to bad credentials. For a valid
+credential, legacy uses its primary address unless a verified alias was the
+identifier; native uses its linked verified alias, if configured. This is not
+external email verification, password reset, first enrollment or recovery.
+
+The separate purpose-specific email code expires in five minutes and is bound
+to a server-issued pending **Secure HttpOnly host-only** cookie and exact
+account, contact type, current linked hash, password stamp and policy epoch.
+Store only a code HMAC and requester cookie HMAC. Shared 200/day identity
+sender budget, additional 100/day global backup delivery cap, 3/day/account,
+60-second account spacing, five guesses, and existing edge throttles apply.
+No refund for provider failure. POST `/api/identity/sign-in/backup/confirm`
+accepts exactly `{code}`; atomically consumes the current challenge, rechecks
+the contact/password/epoch, and issues a regular authenticated session.
+This never confers trusted-device status, changes emailVerified, sends
+internal mail, removes sessions or revokes devices. Trusted devices remain
+available; normal returning sign-in still prefers DIAMOND Mail and QR remains
+unchanged. Lost-device recovery remains an explicit destructive recovery path.

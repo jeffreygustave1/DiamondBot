@@ -28,7 +28,7 @@ try{
  const endpoint='https://web.push.apple.com/SYNTHETIC-ONLY-TRUSTED';
  const subscription={endpoint,expirationTime:null,keys:{p256dh:browserPublic.toString('base64url'),auth:browserAuth.toString('base64url')}};
  let pushCalls=0;const queued=[];
- const env={DB:wrap(sqlite),APP_ORIGIN:origin,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_OAUTH_REQUIRE_VERIFIED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(privateJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:origin,DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid'};
+ const env={DB:wrap(sqlite),APP_ORIGIN:origin,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_FULL_ID_REQUIRED:'1',DIAMOND_OAUTH_REQUIRE_VERIFIED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(privateJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:origin,DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid'};
  globalThis.fetch=async(input,init)=>{
   if(String(input)===endpoint){
    pushCalls++;assert.equal(init.method,'POST');assert.equal(init.redirect,'manual');assert.equal(init.credentials,'omit');
@@ -82,7 +82,17 @@ try{
  assert.equal(bootstrapResult.r.status,403);
  await call('/api/auth/oauth2/continue',{cookie:bootstrap.cookie,body:{created:true,oauth_query:signupQuery.slice(1)},expected:403});
  const alice=await signup('fixture-alice'),bob=await signup('fixture-bob');
- const old=(await call('/api/auth/sign-in/username',{body:{username:alice.name,password}})).cookie;
+ env.DIAMOND_FULL_ID_REQUIRED='0';
+ assert.equal((await call('/api/auth/sign-in/username',{body:{username:alice.name,password}})).data.user.id,alice.userId);
+ env.DIAMOND_FULL_ID_REQUIRED='1';
+ const rejected=(await call('/api/auth/sign-in/username',{body:{username:alice.name,password},expected:400})).data;
+ assert.equal(rejected.code,'FULL_DIAMOND_ID_REQUIRED');
+ assert.equal((await call('/api/auth/sign-in/email',{body:{email:alice.name,password},expected:400})).data.code,'FULL_DIAMOND_ID_REQUIRED');
+ const directEmail=(await call('/api/auth/sign-in/email',{body:{email:alice.email,password}})).data;
+ assert.equal(directEmail.user.id,alice.userId);
+ const directFull=(await call('/api/auth/sign-in/email',{body:{email:alice.name.toUpperCase()+'@dIaMoNd.CoM',password}})).data;
+ assert.equal(directFull.user.id,alice.userId);
+ const old=(await call('/api/auth/sign-in/username',{body:{username:alice.name.toUpperCase()+"@DiAmOnD.CoM",password}})).cookie;
  await call('/api/identity/trusted-device',{cookie:alice.cookie});
  await call('/api/identity/sign-in-requests',{cookie:alice.cookie,expected:403});
  await call('/api/identity/trusted-device/enroll/request',{cookie:alice.cookie,body:{}});
@@ -101,9 +111,10 @@ try{
  assert.equal(pushCalls,0);
  const oldSession=await call('/api/auth/get-session?disableCookieCache=true',{cookie:old});
  assert.equal(oldSession.data,null);
- await call('/api/auth/sign-in/username',{body:{username:alice.name,password},expected:403});
+ await call('/api/auth/sign-in/username',{body:{username:alice.name+"@Diamond.com",password},expected:403});
  await call('/api/auth/sign-in/email',{body:{email:alice.email,password},expected:403});
- await call('/api/identity/sign-in/start',{body:{identifier:alice.name,password:'wrong password'},expected:401});
+ assert.equal((await call('/api/identity/sign-in/start',{body:{identifier:alice.name,password},expected:400})).data.code,'FULL_DIAMOND_ID_REQUIRED');
+ await call('/api/identity/sign-in/start',{body:{identifier:alice.name+"@Diamond.com",password:'wrong password'},expected:401});
  const pending=await call('/api/identity/sign-in/start',{body:{identifier:alice.name+'@Diamond.com',password}});
  assert.equal(pushCalls,1);
  assert.equal(pending.data.challengeRequired,true);assert.ok(!pending.data.token);
@@ -145,10 +156,10 @@ try{
  // Missing/untrusted device cannot read even with successful password.
  const deadSession=sqlite.prepare('SELECT session_id AS id FROM identity_trusted_session WHERE user_id=?').get(alice.userId).id;
  sqlite.prepare('UPDATE session SET expiresAt=? WHERE id=?').run(new Date(Date.now()-1000).toISOString(),deadSession);
- await call('/api/identity/sign-in/start',{body:{identifier:alice.name,password},expected:403});
+ await call('/api/identity/sign-in/start',{body:{identifier:alice.name+"@Diamond.com",password},expected:403});
  // Loss recovery requires password, independently delivered existing verified
  // backup code, and explicit completion; confirm does not authenticate.
- const recovery=await call('/api/identity/trusted-device/recovery/start',{body:{identifier:alice.name,password}});
+ const recovery=await call('/api/identity/trusted-device/recovery/start',{body:{identifier:alice.name+"@Diamond.com",password}});
  assert.equal(recovery.data.accepted,true);assert.match(recovery.cookie,/__Host-diamond-pending-recovery=/);
  const recoveryCode=codes.get(alice.email);
  await call('/api/identity/trusted-device/recovery/complete',{cookie:recovery.cookie,body:{},expected:400});
@@ -180,11 +191,11 @@ try{
  assert.equal((await call('/api/identity/sign-in-capability')).data.trustedSignInEnabled,true);
  const originalLimiter=env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER;
  env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER={limit:async()=>({success:false})};
- await call('/api/identity/sign-in/start',{body:{identifier:alice.name,password},expected:429});
- await call('/api/auth/diamond-sign-in/recovery/start',{body:{identifier:alice.name,password},expected:429});
+ await call('/api/identity/sign-in/start',{body:{identifier:alice.name+"@Diamond.com",password},expected:429});
+ await call('/api/auth/diamond-sign-in/recovery/start',{body:{identifier:alice.name+"@Diamond.com",password},expected:429});
  env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER=null;
  await call('/api/identity/sign-in-capability',{expected:503});
- await call('/api/identity/sign-in/start',{body:{identifier:alice.name,password},expected:503});
+ await call('/api/identity/sign-in/start',{body:{identifier:alice.name+"@Diamond.com",password},expected:503});
  env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER=originalLimiter;
  env.DIAMOND_TRUSTED_SIGNIN_ENABLED='0';
  assert.equal((await call('/api/identity/sign-in-capability')).data.trustedSignInEnabled,false);

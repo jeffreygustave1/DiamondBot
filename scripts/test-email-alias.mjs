@@ -38,8 +38,8 @@ try{
  const vapid=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']),vapidJwk=await crypto.subtle.exportKey('jwk',vapid.privateKey);
  const pushEcdh=createECDH('prime256v1'),pushPublic=pushEcdh.generateKeys(),pushAuth=randomBytes(16),pushEndpoint='https://web.push.apple.com/NATIVE-SYNTHETIC-ONLY';
  const subscription={endpoint:pushEndpoint,expirationTime:null,keys:{p256dh:b64(pushPublic),auth:b64(pushAuth)}};
- const tasks=[];let deliveries=0,mailDeliveries=0,legacyOTP=null,forceAliasFailure=false;const aliasCodes=new Map(),aliasRequestCodes=new Map();
- const env={DB:wrap(sqlite),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_EMAIL_ALIAS_ENABLED:'1',DIAMOND_EMAIL_ALIAS_SECRET:randomBytes(32).toString('hex'),DIAMOND_ACCOUNT_SETTINGS_ENABLED:'1',DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER:{limit:async()=>({success:true})},DIAMOND_ACCOUNT_SETTINGS_SECRET:randomBytes(32).toString('hex'),DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@example.net',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(vapidJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:cloud,DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})}};
+ const tasks=[];let deliveries=0,mailDeliveries=0,backupDeliveries=0,legacyOTP=null,forceAliasFailure=false;const aliasCodes=new Map(),aliasRequestCodes=new Map(),backupCodes=new Map();
+ const env={DB:wrap(sqlite),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_FULL_ID_REQUIRED:'1',DIAMOND_EMAIL_ALIAS_ENABLED:'1',DIAMOND_EMAIL_ALIAS_SECRET:randomBytes(32).toString('hex'),DIAMOND_ACCOUNT_SETTINGS_ENABLED:'1',DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER:{limit:async()=>({success:true})},DIAMOND_ACCOUNT_SETTINGS_SECRET:randomBytes(32).toString('hex'),DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@example.net',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_BACKUP_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(vapidJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:cloud,DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})}};
  globalThis.fetch=async(input,init)=>{
   if(String(input)==='https://api.brevo.com/v3/smtp/email'){
    const payload=JSON.parse(init.body);assert.equal(init.redirect,"manual");
@@ -47,6 +47,9 @@ try{
     if(forceAliasFailure)return new Response(null,{status:503});
     assert.match(payload.to[0].email,/^[a-z0-9]+@example\.net$/);
     const value=/verification code is (\d{6})\./.exec(payload.textContent)[1];aliasCodes.set(payload.to[0].email,value);aliasRequestCodes.set(payload.headers.IdempotencyKey,value);
+   }else if(payload.subject==="DIAMOND backup sign-in code"){
+    assert.ok(["first@example.net","legacyprimary@example.net"].includes(payload.to[0].email));
+    backupDeliveries++;backupCodes.set(payload.to[0].email,/backup sign-in code is (\d{6})\./.exec(payload.textContent)[1]);
    }else{
     assert.ok(['legacyfixture@example.invalid','legacyprimary@example.net'].includes(payload.to[0].email));
     legacyOTP=/verification code is (\d{6})\./.exec(payload.textContent)[1];mailDeliveries++;
@@ -94,6 +97,7 @@ try{
  const proved=(await post(a,"/prove",{challengeId:start.challengeId,currentPassword:password,assertion:makeAssertion(start.options,{counter:2})})).data;
  assert.equal(proved.verificationRequired,true);assert.equal(proved.maskedAddress,"f***@example.net");assert.equal(aliasCodes.size,1);
  assert.equal((await get(a)).data.linked,false);
+
  await call(route+"return/start",{body:{identifier:"first@example.net",password},expected:401});
  const externalCode=aliasCodes.get("first@example.net");
  await post(a,"/confirm",{challengeId:start.challengeId,code:externalCode==="000000"?"000001":"000000"},400);
@@ -127,6 +131,37 @@ try{
  const signInCode=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:b})).data.requests[0].code;
  const trustedLogin=await call("/api/identity/sign-in/confirm",{origin:identity,cookie:pending.cookie,body:{code:signInCode}});
  assert.equal((await call("/api/auth/get-session",{cookie:trustedLogin.cookie,origin:identity})).data.user.id,native.id);
+ const backup="/api/identity/sign-in/backup/";
+ await call(backup+"start",{origin:identity,body:{identifier:"nativefixture",password},expected:400});
+ const trustRows=uid=>sqlite.prepare("SELECT session_id FROM identity_trusted_session WHERE user_id=? ORDER BY session_id").all(uid).map(r=>r.session_id);
+ const nativeTrustBefore=trustRows(native.id);
+ const backupCap=(await call("/api/identity/sign-in-capability",{origin:identity})).data;
+ assert.equal(backupCap.backupSignInEnabled,true);
+ const beforeWrong=backupDeliveries;
+ await call(backup+"start",{origin:"https://evil.invalid",body:{identifier:"first@example.net",password},expected:403});
+ await call(backup+"start",{origin:identity,body:{identifier:"first@example.net",password,recipient:"outside@example.net"},expected:400});
+ assert.equal(backupDeliveries,beforeWrong);
+ const nativeBackup=await call(backup+"start",{origin:identity,body:{identifier:"first@example.net",password}});
+ assert.deepEqual(Object.keys(nativeBackup.data).sort(),["accepted","expiresAt"]);
+ assert.match(nativeBackup.cookies[0],/^__Host-diamond-pending-backup-signin=[a-f0-9]{64}; Max-Age=300; Path=\/; HttpOnly; Secure; SameSite=Strict$/);
+ await call("/api/identity/sign-in-requests",{origin:identity,cookie:nativeBackup.cookie,expected:401});
+ const backupCode=backupCodes.get("first@example.net");
+ await call(backup+"confirm",{origin:identity,body:{code:backupCode},expected:400});
+ await call(backup+"confirm",{origin:identity,cookie:nativeBackup.cookie,body:{code:backupCode==="000000"?"000001":"000000"},expected:400});
+ await call(backup+"confirm",{origin:identity,cookie:nativeBackup.cookie,body:{code:backupCode,trustThisDevice:true},expected:400});
+ const nativeBackupSigned=await call(backup+"confirm",{origin:identity,cookie:nativeBackup.cookie,body:{code:backupCode}});
+ assert.deepEqual(nativeBackupSigned.data,{ok:true});
+ assert.equal((await call("/api/auth/get-session",{origin:identity,cookie:nativeBackupSigned.cookie})).data.user.id,native.id);
+ await call("/api/identity/sign-in-requests",{origin:identity,cookie:nativeBackupSigned.cookie,expected:403});
+ await call(backup+"confirm",{origin:identity,cookie:nativeBackup.cookie,body:{code:backupCode},expected:400});
+ assert.deepEqual(trustRows(native.id),nativeTrustBefore);
+ // Fixture-only age prior delivery spacing, not budget count.
+ sqlite.prepare("UPDATE identity_backup_signin SET created_ms=created_ms-61000 WHERE user_id=?").run(native.id);
+ // Existing test has already exercised an identifier-race; age window only.
+ sqlite.prepare("DELETE FROM identity_signin_budget").run();
+ const staleBackup=await call(backup+"start",{origin:identity,body:{identifier:"first@example.net",password}});
+ const staleBackupCode=backupCodes.get("first@example.net");
+
  // Legacy primary signup colliding with verified alias is not allowed even in a
  // separate transaction; DB trigger protects actual concurrent signup/link race.
  const collision=await worker.fetch(new Request(identity+"/api/auth/sign-up/email",{method:"POST",headers:{origin:identity,"content-type":"application/json"},body:JSON.stringify({name:"Alias Collision",username:"aliascollision",email:"FIRST@example.net",password})}),env);
@@ -159,6 +194,15 @@ try{
  const legacySignInCode=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:l})).data.requests[0].code;
  const legacyLogin=await call("/api/identity/sign-in/confirm",{origin:identity,cookie:legacyPending.cookie,body:{code:legacySignInCode}});
  assert.equal((await call("/api/auth/get-session",{cookie:legacyLogin.cookie,origin:identity})).data.user.id,luid);
+ const legacyTrustBefore=trustRows(luid);
+ const legacyBackup=await call(backup+"start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password}});
+ const legacyBackupCode=backupCodes.get("legacyprimary@example.net");
+ const legacyBackupSigned=await call(backup+"confirm",{origin:identity,cookie:legacyBackup.cookie,body:{code:legacyBackupCode}});
+ assert.deepEqual(legacyBackupSigned.data,{ok:true});assert.deepEqual(trustRows(luid),legacyTrustBefore);
+ assert.equal((await call("/api/auth/get-session",{origin:identity,cookie:legacyBackupSigned.cookie})).data.user.id,luid);
+ await call("/api/identity/sign-in-requests",{origin:identity,cookie:legacyBackupSigned.cookie,expected:403});
+ assert.equal((await call("/api/auth/get-session",{origin:identity,cookie:l})).data.user.id,luid);
+
  // Unlink actual native alias using fresh UV assertion; native placeholder and
  // remaining offline recovery codes persist. Pending alias login invalidated.
  const stale=await call(route+"return/start",{body:{identifier:"first@example.net",password}});
@@ -175,6 +219,8 @@ try{
  const remove=(await post(a,"/start",{action:"unlink",currentPassword:password})).data;
  assert.deepEqual((await post(a,"/prove",{challengeId:remove.challengeId,currentPassword:password,assertion:makeAssertion(remove.options,{counter:4})})).data,{ok:true,linked:false});
  assert.equal((await get(a)).data.linked,false);
+ await call(backup+"confirm",{origin:identity,cookie:staleBackup.cookie,body:{code:staleBackupCode},expected:400});
+ await call(backup+"start",{origin:identity,body:{identifier:"first@example.net",password},expected:401});
  await call(route+"return/verify",{cookie:stale.cookie,body:makeAssertion(stale.data.options,{counter:5}),expected:400});
  await call(route+"return/start",{body:{identifier:"first@example.net",password},expected:401});
  assert.deepEqual(sqlite.prepare("SELECT id,email,emailVerified FROM user WHERE id=?").get(native.id),native);
@@ -236,6 +282,14 @@ try{
  const aliasCountBefore=aliasRequestCodes.size;
  await post(l,"/prove",{challengeId:capStart.challengeId,currentPassword:password,code:capProof.code},429);
  assert.equal(aliasRequestCodes.size,aliasCountBefore);
+ sqlite.prepare("UPDATE identity_backup_signin SET created_ms=created_ms-61000 WHERE user_id=?").run(luid);
+ const backupBefore=backupDeliveries;
+ await call(backup+"start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password},expected:429});
+ assert.equal(backupDeliveries,backupBefore);
+
+ env.DIAMOND_BACKUP_SIGNIN_ENABLED="0";
+ assert.equal((await call("/api/identity/sign-in-capability",{origin:identity})).data.backupSignInEnabled,false);
+ await call(backup+"start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password},expected:503});
  env.DIAMOND_EMAIL_ALIAS_ENABLED="0";await get(a,"",503);
  assert.deepEqual(sqlite.prepare("PRAGMA foreign_key_check").all(),[]);
  console.log("PASS actual signed native/legacy alias link+step-up+mocked Brevo+verified lookup, primary collision triggers, replay/owner restrictions, alias unlink/pending sign-in invalidation, immutable subject and native emailVerified unchanged");

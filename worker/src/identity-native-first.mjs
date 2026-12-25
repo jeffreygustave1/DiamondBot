@@ -1,3 +1,4 @@
+import { parsePublicSignInIdentifier, publicIdentifierMessage } from './identity-signin-identifier.mjs';
 import { generateRegistrationOptions, verifyRegistrationResponse, generateAuthenticationOptions, verifyAuthenticationResponse } from '@simplewebauthn/server';
 import { createAuthEndpoint, APIError } from 'better-auth/api';
 import { setSessionCookie } from 'better-auth/cookies';
@@ -45,7 +46,7 @@ function networkKey(ip){
  // Temporary IPv6 interface IDs share one /64 budget.
  return 'ipv6:'+groups.slice(0,4).map(h=>parseInt(h,16).toString(16)).join(':');
 }
-export function createNativeFirst({db,enabled=false,onboardingEnabled=false,secret,authOrigin,resolveEmailAlias=async()=>null,now=()=>Date.now()}){
+export function createNativeFirst({db,enabled=false,onboardingEnabled=false,secret,authOrigin,resolveEmailAlias=async()=>null,fullIdRequired=false,now=()=>Date.now()}){
  const configured=enabled&&typeof secret==='string'&&secret.length>=32;
  let permitEmail=null,permitNativeUser=null,permitNativePurpose=null,permitNativeEpoch=null,permitNativeCredential=null;
  // Only internal native signup may create an account in the reserved namespace.
@@ -152,8 +153,12 @@ export function createNativeFirst({db,enabled=false,onboardingEnabled=false,secr
   if(path.endsWith('/start')||path.endsWith('/resume')){
    const resume=path.endsWith('/resume');
    if(resume?Object.keys(fields).sort().join(',')!=='identifier,password'||typeof fields.identifier!=='string'||fields.identifier.length>254:Object.keys(fields).sort().join(',')!=='name,password,username'||typeof fields.name!=='string'||!fields.name.trim()||fields.name.length>100||typeof fields.username!=='string')return json({error:'INVALID_REQUEST'},400);
-   const identifier=resume?fields.identifier.trim().toLowerCase():fields.username.toLowerCase();
-   const username=resume&&identifier.endsWith('@diamond.com')?identifier.slice(0,-12):identifier;
+   let username;
+   if(resume){
+    const parsed=parsePublicSignInIdentifier(fields.identifier,{allowExternal:false,requireFull:fullIdRequired});
+    if(parsed.error)return json({error:parsed.error,code:parsed.error,message:publicIdentifierMessage(parsed.error)},400);
+    username=parsed.username;
+   }else username=fields.username.toLowerCase();
    if(!/^[a-z0-9._-]{3,32}$/.test(username)||typeof fields.password!=='string'||fields.password.length<12||fields.password.length>128)return json({error:'INVALID_REQUEST'},400);
    if(!await rate(resume?'native-resume-global':'native-signup-global',resume?40:20)||!await reserveStart(username,request.headers.get('cf-connecting-ip'),resume))return json({error:'TRY_LATER'},429);
    const context=await auth.$context;
@@ -251,9 +256,10 @@ export function createNativeFirst({db,enabled=false,onboardingEnabled=false,secr
  }
  const fail=(code,status='BAD_REQUEST')=>{throw new APIError(status,{code,message:code});};
  const safeEndpoint=ctx=>{if(!configured)fail('NATIVE_SIGNUP_UNAVAILABLE','SERVICE_UNAVAILABLE');if(!safeOrigin(ctx.request)||ctx.request.headers.get('content-type')!=='application/json')fail('FORBIDDEN','FORBIDDEN');ctx.setHeader('cache-control','no-store');};
- const normalize=identifier=>{const s=identifier.trim().toLowerCase();return /^[a-z0-9._-]{3,32}@diamond\.com$/.test(s)?s.slice(0,-12):s;};
  async function credentials(ctx,identifier,password){
-  const ident=normalize(identifier);
+  const parsed=parsePublicSignInIdentifier(identifier,{requireFull:fullIdRequired});
+  if(parsed.error)throw new APIError('BAD_REQUEST',{code:parsed.error,message:publicIdentifierMessage(parsed.error)});
+  const ident=parsed.kind==='diamond'?parsed.username:parsed.email;
   if(!await rate('native-credential-global',100)||!await rate(await mac(secret,'native-credential-rate',ident),8))fail('TRY_LATER','TOO_MANY_REQUESTS');
   await db.prepare('DELETE FROM identity_native_rate WHERE rowid IN (SELECT rowid FROM identity_native_rate WHERE window<? LIMIT 200)').bind(Math.floor(now()/60000)-10).run();
   let user=await ctx.context.adapter.findOne({model:'user',where:[{field:'username',value:ident}]});

@@ -26,6 +26,16 @@ on:
         required: false
         default: ""
         type: string
+      backup_signin:
+        description: "Optional: type BACKUP to enable non-destructive verified-contact sign-in fallback"
+        required: false
+        default: ""
+        type: string
+      full_id:
+        description: "Optional: type FULL-ID to require complete DIAMOND sign-in addresses after updated client rollout"
+        required: false
+        default: ""
+        type: string
       trusted_signin:
         description: "Optional: type TRUSTED to enable reviewed opt-in trusted-device sign-in"
         required: false
@@ -188,6 +198,13 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: printf '%s' '1' | npx wrangler secret put DIAMOND_ID_RECOVERY_ENABLED --config worker/wrangler.toml
 
+      - name: Enforce complete public DIAMOND sign-in IDs (explicit activation only)
+        if: ${{ inputs.full_id == 'FULL-ID' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: printf '%s' '1' | npx wrangler secret put DIAMOND_FULL_ID_REQUIRED --config worker/wrangler.toml
+
       - name: Install trusted-device feature secrets (explicit activation only)
         if: ${{ inputs.trusted_signin == 'TRUSTED' }}
         env:
@@ -282,6 +299,13 @@ jobs:
         run: |
           set -euo pipefail
           node --input-type=module -e 'const s=process.env.DIAMOND_LEGACY_QR_SECRET;if(!/^[a-f0-9]{64}$/i.test(s||""))throw Error("Missing independent legacy QR secret");process.stdout.write(JSON.stringify({DIAMOND_LEGACY_QR_SECRET:s,DIAMOND_LEGACY_QR_ENROLLMENT_ENABLED:"1"}))' | npx wrangler secret bulk --config worker/wrangler.toml
+
+      - name: Enable non-destructive backup sign-in (explicit activation only)
+        if: ${{ inputs.backup_signin == 'BACKUP' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: printf '%s' '1' | npx wrangler secret put DIAMOND_BACKUP_SIGNIN_ENABLED --config worker/wrangler.toml
 
       - name: Deploy Diamond Bot API Worker
         env:

@@ -23,5 +23,5 @@ assert.equal(claim.status,200,"Actual authenticated Worker ID claim status");
 assert.deepEqual(await claim.json(),{ok:true,username:next,verificationUnchanged:true});
 const row=localSql("SELECT id,username,emailVerified FROM user WHERE id='"+first.id+"'")[0].results[0];assert.equal(row.id,first.id);assert.equal(row.username,next);assert.equal(row.emailVerified,0);
 const again=await post("/api/identity/claim-id",{username:"different.fixture"},cookies);assert.equal(again.status,409);
-const newLogin=await post("/api/auth/sign-in/username",{username:next,password});assert.equal(newLogin.status,200);assert.equal((await newLogin.json()).user.id,first.id);
+const newLogin=await post("/api/auth/sign-in/username",{username:next+"@Diamond.com",password});assert.equal(newLogin.status,200);assert.equal((await newLogin.json()).user.id,first.id);
 console.log("Actual Worker + disposable D1: same immutable account, unverified email preserved, new ID login succeeds, repeated and anonymous claims denied.");

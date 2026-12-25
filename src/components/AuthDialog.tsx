@@ -80,21 +80,21 @@ export function AuthDialog({ onClose }: Props) {
               <button type="button" aria-pressed={mode === 'sign-up'} onClick={() => { setError(''); setMode('sign-up'); }}>Sign up</button>
             </div>
             <div className="auth-provider-list">
-              <button type="button" className="auth-provider auth-provider-diamond" onClick={() => changeMethod('diamond')}><span className="auth-provider-icon"><img src="/diamond.gif" alt="" /></span><span>Continue with DIAMOND ID</span><small>Username and password</small></button>
+              <button type="button" className="auth-provider auth-provider-diamond" onClick={() => changeMethod('diamond')}><span className="auth-provider-icon"><img src="/diamond.gif" alt="" /></span><span>Continue with DIAMOND ID</span><small>Full DIAMOND ID and password</small></button>
               <button type="button" className="auth-provider" onClick={() => changeMethod('email')}><span className="auth-provider-icon">✉</span><span>Continue with email</span><small>Email and password</small></button>
               <button type="button" className="auth-provider" disabled aria-disabled="true"><span className="auth-provider-icon google-mark">G</span><span>Continue with Google</span><small>Not configured</small></button>
               <button type="button" className="auth-provider" disabled aria-disabled="true"><span className="auth-provider-icon apple-mark">●</span><span>Continue with Apple</span><small>Not configured</small></button>
               <button type="button" className="auth-provider" disabled aria-disabled="true"><span className="auth-provider-icon" aria-hidden="true">☎</span><span>Continue with phone</span><small>Not configured</small></button>
             </div>
-            <small className="auth-footnote">Your DIAMOND ID is a unique username, not an email address. Choose any recovery email; it does not need to end in @diamond.com.</small>
+            <small className="auth-footnote">Your DIAMOND sign-in ID ends in @Diamond.com. It is not an external mailbox. Choose any recovery email.</small>
           </>
         ) : (
           <>
-            <p>{method === 'diamond' ? 'Your DIAMOND ID is your own username. Your recovery email can use any domain.' : mode === 'sign-up' ? 'Choose your DIAMOND ID and add any valid recovery email. Your ID is not an email address.' : 'Sign in with your recovery email. It does not need to be Gmail or iCloud.'}</p>
+            <p>{method === 'diamond' ? (mode === 'sign-in' ? 'Enter your full DIAMOND ID, including @Diamond.com.' : 'Choose your DIAMOND username. Your recovery email can use any domain.') : mode === 'sign-up' ? 'Choose your DIAMOND ID and add any valid recovery email. Your ID is not an email address.' : 'Sign in with your recovery email. It does not need to be Gmail or iCloud.'}</p>
             <form onSubmit={submit}>
               {mode === 'sign-up' && <label>Your name<input autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} placeholder="Your display name" /></label>}
               {(method === 'diamond' || mode === 'sign-up') ? (
-                <label>DIAMOND ID<input autoComplete="username" value={diamondId} onChange={(e) => setDiamondId(e.target.value)} required minLength={3} maxLength={32} pattern="[A-Za-z0-9._-]+" title="Use 3–32 letters, numbers, dots, underscores, or hyphens." placeholder={mode === 'sign-in' ? 'Your DIAMOND ID' : 'Choose your DIAMOND ID'} /></label>
+                <label>DIAMOND ID<input autoComplete="username" value={diamondId} onChange={(e) => setDiamondId(e.target.value)} required minLength={3} maxLength={mode === 'sign-in' ? 44 : 32} pattern={mode === 'sign-in' ? "[A-Za-z0-9._\\-]{3,32}@[Dd][Ii][Aa][Mm][Oo][Nn][Dd]\\.[Cc][Oo][Mm]" : "[A-Za-z0-9._\\-]+"} title={mode === 'sign-in' ? "Enter your full ID, for example name@Diamond.com." : "Use 3–32 letters, numbers, dots, underscores, or hyphens."} placeholder={mode === 'sign-in' ? 'name@Diamond.com' : 'Choose your DIAMOND ID'} /></label>
               ) : null}
               {(method === 'email' || mode === 'sign-up') && (
                 <label>{mode === 'sign-up' ? 'Recovery email' : 'Email address'}<input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required placeholder={method === 'diamond' ? 'you@example.com' : 'you@example.com'} /></label>
