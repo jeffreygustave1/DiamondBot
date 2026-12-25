@@ -1,0 +1,151 @@
+import { createAuthEndpoint, APIError } from 'better-auth/api';
+import { setSessionCookie } from 'better-auth/cookies';
+import { z } from 'zod';
+const TTL=300000, ENROLL_TTL=600000, COOKIE='__Host-diamond-pending-signin';
+const json=(x,status=200)=>Response.json(x,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
+const fail=(code,status='BAD_REQUEST')=>{throw new APIError(status,{message:code,code});};
+const validId=x=>typeof x==='string'&&x.length>0&&x.length<=128;
+const hex=bytes=>Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
+const rand=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
+const equal=(a,b)=>{if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let x=0;for(let i=0;i<a.length;i++)x|=a.charCodeAt(i)^b.charCodeAt(i);return x===0;};
+async function mac(secret,...parts){const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);return hex(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(JSON.stringify(parts))));}
+async function codeFor(secret,id,userId){const digest=await mac(secret,'signin-code-v1',id,userId);return String(BigInt('0x'+digest)%1000000n).padStart(6,'0');}
+function randomCode(){const a=new Uint32Array(1),limit=4294000000;do{crypto.getRandomValues(a)}while(a[0]>=limit);return String(a[0]%1000000).padStart(6,'0');}
+const same=(r,origin)=>r?.headers.get('origin')===origin&&r?.headers.get('content-type')==='application/json';
+const validEmail=e=>typeof e==='string'&&e.length<=254&&/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)&&!/@diamond\.com$/i.test(e);
+const isVerified=u=>u?.emailVerified===true||u?.emailVerified===1;
+const cookieOptions={secure:true,httpOnly:true,sameSite:'strict',path:'/',maxAge:300};
+export function createTrustedSignIn({db,origin,enabled,secret,send,now=()=>Date.now()}){
+ const configured=enabled&&typeof secret==='string'&&secret.length>=32;
+ let permittedUser=null; // only this request's actual successful challenge can grant session creation.
+ const policy=async id=>await db.prepare('SELECT user_id FROM identity_signin_policy WHERE user_id=?').bind(id).first();
+ const trusted=async (uid,sid)=>await db.prepare('SELECT t.session_id FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)').bind(uid,sid,new Date(now()).toISOString()).first();
+ const anyTrusted=async uid=>await db.prepare('SELECT t.session_id FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND datetime(s.expiresAt)>datetime(?) LIMIT 1').bind(uid,new Date(now()).toISOString()).first();
+ const beforeSession=async (session)=>{
+  if(!enabled)return;
+  if(!configured)fail('SIGN_IN_UNAVAILABLE','SERVICE_UNAVAILABLE');
+  if(await policy(session.userId)){
+   if(permittedUser!==session.userId)fail('TRUSTED_DEVICE_CODE_REQUIRED','FORBIDDEN');
+   permittedUser=null;
+   await db.prepare('INSERT INTO identity_session_grant(token,user_id,expires_ms) VALUES(?,?,?)').bind(session.token,session.userId,now()+30000).run();
+  }
+ };
+ const budget=async (bucket,max)=>{
+  const window=Math.floor(now()/60000);
+  const res=await db.prepare('INSERT INTO identity_signin_budget(bucket,window,count) VALUES(?,?,1) ON CONFLICT(bucket,window) DO UPDATE SET count=count+1 WHERE count<?').bind(bucket,window,max).run();
+  return res.meta?.changes===1;
+ };
+ const safeRequest=ctx=>{
+  if(!configured)fail('SIGN_IN_UNAVAILABLE','SERVICE_UNAVAILABLE');
+  if(!same(ctx.request,origin))fail('FORBIDDEN','FORBIDDEN');
+  ctx.setHeader('Cache-Control','no-store');
+ };
+ const plugin={id:'diamond-trusted-signin',endpoints:{
+  diamondTrustedStart:createAuthEndpoint('/diamond-sign-in/start',{method:'POST',body:z.object({identifier:z.string().min(3).max(254),password:z.string().min(1).max(128)})},async ctx=>{
+   safeRequest(ctx);
+   const ident=ctx.body.identifier.trim().toLowerCase(),password=ctx.body.password;
+   await db.prepare('DELETE FROM identity_signin_budget WHERE rowid IN (SELECT rowid FROM identity_signin_budget WHERE window<? LIMIT 200)').bind(Math.floor(now()/60000)-10).run();
+   await db.prepare('DELETE FROM identity_session_grant WHERE expires_ms<=?').bind(now()).run();
+   const rateKey=await mac(secret,'rate-identifier',ident);
+   if(!await budget('global',200)||!await budget(rateKey,8))fail('TRY_LATER','TOO_MANY_REQUESTS');
+   const user=await ctx.context.adapter.findOne({model:'user',where:[{field:ident.includes('@')?'email':'username',value:ident}]});
+   const account=user?await ctx.context.internalAdapter.findCredentialAccount(user.id):null;
+   if(!account?.password){await ctx.context.password.hash(password);fail('INVALID_CREDENTIALS','UNAUTHORIZED');}
+   if(!await ctx.context.password.verify({hash:account.password,password}))fail('INVALID_CREDENTIALS','UNAUTHORIZED');
+   if(!isVerified(user)||!await policy(user.id))fail('STANDARD_SIGN_IN_REQUIRED','FORBIDDEN');
+   if(!await anyTrusted(user.id))fail('TRUSTED_DEVICE_RECOVERY_REQUIRED','FORBIDDEN');
+   if(!await budget(await mac(secret,'rate-account',user.id),3))fail('TRY_LATER','TOO_MANY_REQUESTS');
+   const id=crypto.randomUUID(),token=rand(),tokenHash=await mac(secret,'pending-token',token),stamp=await mac(secret,'password-stamp',account.password),t=now();
+   const inserted=await db.batch([
+    db.prepare("DELETE FROM identity_pending_signin WHERE user_id=? AND expires_ms<=?").bind(user.id,t),
+    db.prepare("INSERT INTO identity_pending_signin(id,user_id,token_hash,password_stamp,created_ms,expires_ms,state) SELECT ?,?,?,?,?,?,'pending' WHERE (SELECT COUNT(*) FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>?)<5").bind(id,user.id,tokenHash,stamp,t,t+TTL,user.id,t)
+   ]);
+   if(inserted[1].meta?.changes!==1)fail('TRY_LATER','TOO_MANY_REQUESTS');
+   ctx.setCookie(COOKIE,token,cookieOptions);
+   return ctx.json({challengeRequired:true,expiresAt:t+TTL});
+  }),
+  diamondTrustedConfirm:createAuthEndpoint('/diamond-sign-in/confirm',{method:'POST',body:z.object({code:z.string().regex(/^\d{6}$/)})},async ctx=>{
+   safeRequest(ctx);
+   const token=ctx.getCookie(COOKIE);
+   if(typeof token!=='string'||!/^[0-9a-f]{64}$/.test(token))fail('INVALID_OR_EXPIRED_CODE');
+   const hash=await mac(secret,'pending-token',token),t=now();
+   const row=await db.prepare("SELECT * FROM identity_pending_signin WHERE token_hash=? AND state='pending' AND attempts<5 AND expires_ms>?").bind(hash,t).first();
+   if(!row)fail('INVALID_OR_EXPIRED_CODE');
+   const expected=await codeFor(secret,row.id,row.user_id);
+   if(!equal(expected,ctx.body.code)){
+    await db.prepare("UPDATE identity_pending_signin SET attempts=attempts+1 WHERE id=? AND state='pending' AND attempts<5 AND expires_ms>?").bind(row.id,t).run();
+    fail('INVALID_OR_EXPIRED_CODE');
+   }
+   const user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:row.user_id}]});
+   const account=await ctx.context.internalAdapter.findCredentialAccount(row.user_id);
+   if(!isVerified(user)||!account?.password||!equal(row.password_stamp,await mac(secret,'password-stamp',account.password))||!await policy(row.user_id)||!await anyTrusted(row.user_id))fail('INVALID_OR_EXPIRED_CODE');
+   const result=await db.prepare("UPDATE identity_pending_signin SET state='consumed' WHERE id=? AND token_hash=? AND state='pending' AND attempts<5 AND expires_ms>?").bind(row.id,hash,t).run();
+   if(result.meta?.changes!==1)fail('INVALID_OR_EXPIRED_CODE');
+   permittedUser=row.user_id;
+   const session=await ctx.context.internalAdapter.createSession(row.user_id,false);
+   if(!session)fail('SIGN_IN_UNAVAILABLE','SERVICE_UNAVAILABLE');
+   await setSessionCookie(ctx,{session,user});
+   ctx.setCookie(COOKIE,'',{...cookieOptions,maxAge:0});
+   return ctx.json({ok:true}); // no session token in JSON
+  })
+ }};
+ async function handle(request,getSession){
+  const pathname=new URL(request.url).pathname;
+  if(!configured)return json({error:'VERIFICATION_UNAVAILABLE'},503);
+  const session=await getSession(),uid=session?.user?.id,sid=session?.session?.id;
+  if(!validId(uid)||!validId(sid)||session.session.userId!==uid||!isVerified(session.user))return json({error:'VERIFIED_SESSION_REQUIRED'},401);
+  if(pathname==='/api/identity/trusted-device'&&request.method==='GET'){
+   const pending=await db.prepare("SELECT 1 AS ok FROM identity_device_enrollment WHERE session_id=? AND user_id=? AND state='sent' AND attempts<5 AND expires_ms>?").bind(sid,uid,now()).first();
+   return json({eligible:validEmail(session.user.email),pending:!!pending,enrolled:!!await trusted(uid,sid),push:{enabled:false}});
+  }
+  if(pathname==='/api/identity/sign-in-requests'&&request.method==='GET'){
+   // Same-origin fetch, no cross-origin JSON or cache exposure.
+   if(['cross-site','same-site'].includes(request.headers.get('sec-fetch-site'))||request.headers.get('origin')&&request.headers.get('origin')!==origin)return json({error:'FORBIDDEN'},403);
+   if(!await trusted(uid,sid))return json({error:'TRUSTED_DEVICE_REQUIRED'},403);
+   const t=now(),results=await db.prepare("SELECT id,created_ms,expires_ms FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>? ORDER BY created_ms DESC LIMIT 5").bind(uid,t).all();
+   const requests=await Promise.all((results.results??[]).map(async r=>({id:r.id,code:await codeFor(secret,r.id,uid),createdAt:r.created_ms,expiresAt:r.expires_ms})));
+   return json({requests});
+  }
+  if(request.method!=='POST'||!same(request,origin))return json({error:'FORBIDDEN'},403);
+  if(pathname==='/api/identity/device-subscribe'||pathname==='/api/identity/device-unsubscribe')return json({error:'PUSH_UNAVAILABLE'},503);
+  const created=new Date(session.session.createdAt).getTime(),t=now();
+  if(!validEmail(session.user.email)||!Number.isFinite(created)||created>t||t-created>15*60000||typeof send!=='function')return json({error:'FRESH_VERIFIED_SESSION_REQUIRED'},403);
+  let body;try{const raw=await request.text();if(raw.length>256)throw Error();body=JSON.parse(raw);if(!body||typeof body!=='object'||Array.isArray(body))throw Error();}catch{return json({error:'INVALID_REQUEST'},400);}
+  const email=session.user.email,day=new Date(t).toISOString().slice(0,10);
+  if(pathname==='/api/identity/trusted-device/enroll/request'){
+   if(Object.keys(body).length)return json({error:'INVALID_REQUEST'},400);
+   if(!await budget(await mac(secret,'enroll-account',uid),3))return json({error:'TRY_LATER'},429);
+   const id=crypto.randomUUID(),code=randomCode(),hash=await mac(secret,'enroll-code',id,uid,sid,email,code);
+   const updates=await db.batch([
+    db.prepare('INSERT OR IGNORE INTO identity_device_budget(day,count) VALUES(?,0)').bind(day),
+    db.prepare("INSERT INTO identity_device_enrollment(session_id,user_id,challenge_id,email,code_hash,created_ms,expires_ms,attempts,state,day,daily_count) SELECT ?,?,?,?,?,?,?,0,'reserved',?,1 WHERE (SELECT count FROM identity_device_budget WHERE day=?)<100 ON CONFLICT(session_id) DO UPDATE SET challenge_id=excluded.challenge_id,email=excluded.email,code_hash=excluded.code_hash,created_ms=excluded.created_ms,expires_ms=excluded.expires_ms,attempts=0,state='reserved',day=excluded.day,daily_count=CASE WHEN identity_device_enrollment.day=excluded.day THEN identity_device_enrollment.daily_count+1 ELSE 1 END WHERE identity_device_enrollment.created_ms<=? AND (identity_device_enrollment.day<>excluded.day OR identity_device_enrollment.daily_count<3) AND (SELECT count FROM identity_device_budget WHERE day=excluded.day)<100").bind(sid,uid,id,email,hash,t,t+ENROLL_TTL,day,day,t-60000),
+    db.prepare("UPDATE identity_device_budget SET count=count+1 WHERE day=? AND EXISTS(SELECT 1 FROM identity_device_enrollment WHERE session_id=? AND challenge_id=? AND state='reserved')").bind(day,sid,id)
+   ]);
+   if(updates[1].meta?.changes!==1||updates[2].meta?.changes!==1)return json({error:'TRY_LATER'},429);
+   const sent=await send({email,code,requestId:id});
+   const result=await db.prepare("UPDATE identity_device_enrollment SET state=? WHERE session_id=? AND challenge_id=? AND state='reserved'").bind(sent?'sent':'failed',sid,id).run();
+   if(!sent||result.meta?.changes!==1)return json({error:'DELIVERY_UNAVAILABLE'},503);
+   return json({ok:true,expiresAt:t+ENROLL_TTL});
+  }
+  if(pathname!=='/api/identity/trusted-device/enroll/confirm'||Object.keys(body).length!==1||typeof body.code!=='string'||!/^\d{6}$/.test(body.code))return json({error:'INVALID_REQUEST'},400);
+  const row=await db.prepare("SELECT challenge_id,code_hash FROM identity_device_enrollment WHERE session_id=? AND user_id=? AND email=? AND state='sent' AND attempts<5 AND expires_ms>?").bind(sid,uid,email,t).first();
+  if(!row)return json({error:'INVALID_OR_EXPIRED_CODE'},400);
+  const submitted=await mac(secret,'enroll-code',row.challenge_id,uid,sid,email,body.code);
+  if(!equal(row.code_hash,submitted)){
+   await db.prepare("UPDATE identity_device_enrollment SET attempts=attempts+1 WHERE session_id=? AND challenge_id=? AND state='sent' AND attempts<5 AND expires_ms>?").bind(sid,row.challenge_id,t).run();
+   return json({error:'INVALID_OR_EXPIRED_CODE'},400);
+  }
+  // Match and consume same-session proof; enrollment and policy atomic.
+  const nonce=rand();
+  const result=await db.batch([
+   db.prepare("UPDATE identity_device_enrollment SET state='consumed',consumed_nonce=? WHERE session_id=? AND user_id=? AND challenge_id=? AND email=? AND state='sent' AND attempts<5 AND expires_ms>? AND code_hash=?").bind(nonce,sid,uid,row.challenge_id,email,t,submitted),
+   db.prepare("INSERT OR IGNORE INTO identity_trusted_session(session_id,user_id,created_ms) SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM identity_device_enrollment WHERE session_id=? AND consumed_nonce=?)").bind(sid,uid,t,sid,nonce),
+   db.prepare("INSERT OR IGNORE INTO identity_signin_policy(user_id,enrolled_ms) SELECT ?,? WHERE EXISTS(SELECT 1 FROM identity_device_enrollment WHERE session_id=? AND consumed_nonce=?)").bind(uid,t,sid,nonce),
+   db.prepare("DELETE FROM session WHERE userId=? AND id<>? AND NOT EXISTS(SELECT 1 FROM identity_trusted_session WHERE session_id=session.id) AND EXISTS(SELECT 1 FROM identity_device_enrollment WHERE session_id=? AND consumed_nonce=?)").bind(uid,sid,sid,nonce)
+  ]);
+  if(result[0].meta?.changes!==1)return json({error:'INVALID_OR_EXPIRED_CODE'},400);
+  return json({ok:true,enrolled:true});
+ }
+ return {plugin,beforeSession,handle};
+}
+
