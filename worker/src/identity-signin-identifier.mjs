@@ -6,8 +6,15 @@ const HANDLE=/^[a-z0-9._-]{3,32}$/i;
 const DIAMOND=/^([a-z0-9._-]{3,32})@diamond\.com$/i;
 export function parsePublicSignInIdentifier(value,{allowExternal=true,requireFull=true}={}){
  if(typeof value!=="string"||value.length>254)return {error:"INVALID_SIGN_IN_IDENTIFIER"};
- const source=value.trim(),lower=source.toLowerCase(),match=DIAMOND.exec(lower);
- if(match)return {kind:"diamond",username:match[1]};
+ const source=value.trim(),lower=source.toLowerCase(),match=DIAMOND.exec(source);
+ // DIAMOND IDs are internal handles, not SMTP addresses. The public strict
+ // convention intentionally requires the literal @Diamond.com suffix. Keep
+ // matching all reserved variants before external-email lookup so malformed
+ // cosmetic IDs can never be interpreted as a verified backup email.
+ if(match){
+  if(requireFull&&!source.endsWith("@Diamond.com"))return {error:"FULL_DIAMOND_ID_REQUIRED"};
+  return {kind:"diamond",username:match[1].toLowerCase()};
+ }
  if(!source.includes("@")&&HANDLE.test(source))return requireFull?{error:"FULL_DIAMOND_ID_REQUIRED"}:{kind:"diamond",username:lower};
  if(!allowExternal&&source.includes("@"))return {error:"FULL_DIAMOND_ID_REQUIRED"};
  // Never treat an invalid DIAMOND ID or internal placeholder as external
@@ -15,7 +22,7 @@ export function parsePublicSignInIdentifier(value,{allowExternal=true,requireFul
  if(!allowExternal||/@(?:diamond\.com|identity\.diamond\.invalid)$/i.test(lower)||/[\x00-\x1f\x7f]/.test(source)||!(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(source)))return {error:"INVALID_SIGN_IN_IDENTIFIER"};
  return {kind:"email",email:lower};
 }
-export const publicIdentifierMessage=code=>code==="FULL_DIAMOND_ID_REQUIRED"?"Enter your full DIAMOND ID, including @Diamond.com.":"Enter a valid DIAMOND ID or external email address.";
+export const publicIdentifierMessage=code=>code==="FULL_DIAMOND_ID_REQUIRED"?"Enter your full DIAMOND ID, including the exact suffix @Diamond.com.":"Enter a valid DIAMOND ID or external email address.";
 const reply=(code,status=400)=>Response.json({error:code,code,message:publicIdentifierMessage(code)},{status,headers:{"cache-control":"no-store","x-content-type-options":"nosniff"}});
 const MAX_BODY=24000;
 async function readText(request){
