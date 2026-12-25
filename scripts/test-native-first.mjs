@@ -39,7 +39,7 @@ try{
  const pushEcdh=createECDH('prime256v1'),pushPublic=pushEcdh.generateKeys(),pushAuth=randomBytes(16),pushEndpoint='https://web.push.apple.com/NATIVE-SYNTHETIC-ONLY';
  const subscription={endpoint:pushEndpoint,expirationTime:null,keys:{p256dh:b64(pushPublic),auth:b64(pushAuth)}};
  const tasks=[];let deliveries=0,mailDeliveries=0,legacyOTP=null;
- const env={DB:wrap(sqlite),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(vapidJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:cloud,DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})}};
+ const env={DB:wrap(sqlite),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_NATIVE_ONBOARDING_ENABLED:'1',DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(vapidJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:cloud,DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})}};
  globalThis.fetch=async(input,init)=>{
   if(String(input)==='https://api.brevo.com/v3/smtp/email'){
    const payload=JSON.parse(init.body);assert.equal(payload.to[0].email,'legacyfixture@example.invalid');
@@ -56,8 +56,8 @@ try{
   assert.equal(plain.subarray(0,-1).toString(),'DIAMOND sign-in request. Open Cloud to review');
   return new Response(null,{status:201});
  };
- const call=async(path,{cookie='',body,expected=200,origin=cloud,extra={}}={})=>{
-  const response=await worker.fetch(new Request(identity+path,{method:body===undefined?'GET':'POST',headers:{origin,cookie,'cf-connecting-ip':'192.0.2.10',...(body===undefined?{}:{'content-type':'application/json'}),...extra},...(body===undefined?{}:{body:JSON.stringify(body)})}),env,{waitUntil(task){tasks.push(task)}});
+ const call=async(path,{cookie='',body,method=body===undefined?'GET':'POST',expected=200,origin=cloud,extra={}}={})=>{
+  const response=await worker.fetch(new Request(identity+path,{method,headers:{origin,cookie,'cf-connecting-ip':'192.0.2.10',...(body===undefined?{}:{'content-type':'application/json'}),...extra},...(body===undefined?{}:{body:JSON.stringify(body)})}),env,{waitUntil(task){tasks.push(task)}});
   await Promise.all(tasks.splice(0));
   const content=await response.text();assert.equal(response.status,expected,path+': '+content.slice(0,300));const data=JSON.parse(content);const cookies=response.headers.getSetCookie();return {data,cookies,cookie:cookies.map(x=>x.split(';')[0]).join('; ')};
  };
@@ -73,25 +73,37 @@ try{
  // Direct registration using internal namespace forbidden.
  await call('/api/auth/sign-up/email',{origin:identity,body:{name:'Bad',username:'baduser',email:'bad@identity.diamond.invalid',password},expected:400});
  const bootstrap=await call(route+'start',{body:{name:'Native fixture',username:'nativefixture',password}});
- assert.deepEqual(Object.keys(bootstrap.data).sort(),['expiresAt','needsDeviceProof','ok']);
+ assert.equal(bootstrap.data.signedIn,true);assert.equal(bootstrap.data.provisional,true);assert.equal(bootstrap.data.securityNoticeReady,true);assert.equal(bootstrap.data.activationMethod,'device');assert.equal(bootstrap.data.username,'nativefixture');assert.equal(bootstrap.data.name,'Native fixture');
  assert.equal(bootstrap.cookies.length,1);assert.match(bootstrap.cookies[0],/^__Host-diamond-native-bootstrap=[a-f0-9]{64}; Max-Age=900; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
  let cookie=bootstrap.cookie;const row=sqlite.prepare("SELECT id,email,emailVerified FROM user WHERE username='nativefixture'").get();
  assert.equal(row.emailVerified,0);assert.match(row.email,/@identity\.diamond\.invalid$/);
  const session=sqlite.prepare('SELECT id,token FROM session WHERE userId=?').get(row.id);
  assert.ok(session.token);assert.ok(!bootstrap.cookie.includes(session.token));
+ const setupStatus=await call(route+'status',{cookie});
+ assert.equal(setupStatus.data.authenticated,true);assert.equal(setupStatus.data.provisional,true);assert.equal(setupStatus.data.username,'nativefixture');assert.equal(setupStatus.data.activationMethod,'device');
+ const welcome=(await call(route+'security-notice',{cookie})).data.message;
+ assert.equal(welcome.subject,'Secure your DIAMOND account');assert.equal(welcome.isRead,false);assert.equal(welcome.completed,false);
+ assert.ok(!('code' in welcome));assert.match(welcome.body,/No outside email/);
+ await call(route+'security-notice',{expected:401});
+ await call(route+'security-notice',{cookie,origin:'https://evil.invalid',expected:403});
+ await call(route+'security-notice',{cookie,method:'PATCH',body:{isRead:true}});
+ assert.equal((await call(route+'security-notice',{cookie})).data.message.isRead,true);
+ await call(route+'activate',{cookie,body:{},expected:400});
+ const pendingSignin=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'nativefixture',password},expected:403});
+ assert.equal(pendingSignin.data.code,'NATIVE_SETUP_REQUIRED');
  // Cancel and resume same immutable account with the original password.
  const cancelled=await call(route+'cancel',{cookie,body:{}});
  assert.equal(cancelled.data.cancelled,true);assert.match(cancelled.cookies[0],/Max-Age=0/);
  await call(route+'registration-options',{cookie,body:{},expected:401});
  await call(route+'start',{body:{name:'Attacker',username:'nativefixture',password:password+'wrong'},expected:400});
- const resumed=await call(route+'start',{body:{name:'Native fixture',username:'nativefixture',password}});
+ const resumed=await call(route+'resume',{body:{identifier:'nativefixture@Diamond.com',password}});
  assert.equal(resumed.data.needsDeviceProof,true);assert.equal(sqlite.prepare("SELECT id FROM user WHERE username='nativefixture'").get().id,row.id);
  cookie=resumed.cookie;
  await call('/api/auth/sign-in/username',{origin:identity,body:{username:'nativefixture',password},expected:403});
  assert.equal((await call('/api/auth/get-session',{cookie,origin:identity})).data,null);
  const unauthLocation=await authorization(cookie);
  assert.equal(new URL(unauthLocation,identity).pathname,'/sign-in');
- await call(route+'activation-code',{cookie,expected:403});
+ await call(route+'activation-code',{cookie,expected:409});
  await call(route+'activation-code',{expected:401});
  const registration=(await call(route+'registration-options',{cookie,body:{}})).data.options;
  assert.equal(registration.rp.id,'diamondcloud.pages.dev');assert.equal(registration.authenticatorSelection.userVerification,'required');
@@ -103,13 +115,17 @@ try{
  await call(route+'register-passkey',{cookie,body:makeRegistration(registration),expected:400});
  // An expired bootstrap is resumable, preserving registered credential and
  // requiring a fresh assertion rather than password-only replacement.
- sqlite.prepare('UPDATE identity_native_first SET expires_ms=? WHERE user_id=?').run(Date.now()-1000,row.id);
+ // Simulate real bootstrap session expiration/cascade, not a fabricated credential.
+ sqlite.prepare('DELETE FROM session WHERE userId=?').run(row.id);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM identity_native_first WHERE user_id=?').get(row.id).n,0);
+ assert.equal(sqlite.prepare('SELECT credential_id FROM identity_native_onboarding_notice WHERE user_id=?').get(row.id).credential_id,credentialB64);
  await call(route+'assertion-options',{cookie,body:{},expected:401});
- const resumedProof=await call(route+'start',{body:{name:'Native fixture',username:'nativefixture',password}});
- assert.equal(resumedProof.data.requiresAssertion,true);assert.equal(sqlite.prepare('SELECT credential_id FROM identity_native_first WHERE user_id=?').get(row.id).credential_id,credentialB64);
+ env.DIAMOND_NATIVE_ONBOARDING_ENABLED='0';
+ const resumedProof=await call(route+'resume',{body:{identifier:'nativefixture',password}});
+ assert.equal(resumedProof.data.requiresAssertion,true);assert.equal(resumedProof.data.activationMethod,'device');env.DIAMOND_NATIVE_ONBOARDING_ENABLED='1';assert.equal(sqlite.prepare('SELECT credential_id FROM identity_native_first WHERE user_id=?').get(row.id).credential_id,credentialB64);
  cookie=resumedProof.cookie;
  await call(route+'registration-options',{cookie,body:{},expected:409});
- await call(route+'activation-code',{cookie,expected:403});
+ await call(route+'activation-code',{cookie,expected:409});
  const assertion=(await call(route+'assertion-options',{cookie,body:{}})).data.options;
  assert.equal(assertion.userVerification,'required');
  await call(route+'verify-passkey',{cookie,body:makeAssertion(assertion,{uv:false}),expected:400});
@@ -121,14 +137,17 @@ try{
  await call(route+'verify-passkey',{cookie,body:makeAssertion(assertion),expected:400});
  await call(route+'activation-code',{expected:401});
  await call(route+'activation-code',{cookie,origin:'https://evil.invalid',expected:403});
- const code=(await call(route+'activation-code',{cookie})).data.code;assert.match(code,/^\d{6}$/);
- await call(route+'activate',{cookie,body:{code:code==='000000'?'000001':'000000'},expected:400});
- await call(route+'activate',{body:{code},expected:401});
- const activated=await call(route+'activate',{cookie,body:{code}});
+ await call(route+'activation-code',{cookie,expected:409});
+ await call(route+'activate',{cookie,body:{code:'123456'},expected:400});
+ await call(route+'activate',{body:{},expected:401});
+ const activated=await call(route+'activate',{cookie,body:{}});
  assert.equal(activated.data.ok,true);assert.equal(activated.data.deviceVerified,true);assert.equal(activated.data.backupEmailVerified,false);assert.equal(activated.data.signInAvailable,true);
  assert.equal(activated.data.recoveryCodes.length,8);assert.ok(activated.data.recoveryCodes.every(c=>/^[a-f0-9]{6}(?:-[a-f0-9]{6}){3}$/.test(c)));
  assert.equal(activated.cookies.length,2);assert.ok(activated.cookie.includes('better-auth.session_token='));
  const nativeSession=activated.cookie;
+ const completeNotice=(await call(route+'security-notice',{cookie:nativeSession})).data.message;
+ assert.equal(completeNotice.id,welcome.id);assert.equal(completeNotice.completed,true);assert.equal(completeNotice.isRead,true);
+ assert.equal((await call(route+'status',{cookie:nativeSession})).data.provisional,false);
  assert.equal((await call('/api/auth/get-session',{cookie:nativeSession,origin:identity})).data.user.id,row.id);
  const trusted=await call('/api/identity/trusted-device',{cookie:nativeSession,origin:identity});
  assert.equal(trusted.data.enrolled,true);assert.equal(trusted.data.eligible,true);assert.equal(trusted.data.enrollmentMethod,'passkey');assert.equal(trusted.data.push.enabled,true);
@@ -154,7 +173,7 @@ try{
  assert.equal(sqlite.prepare('SELECT emailVerified FROM user WHERE id=?').get(row.id).emailVerified,0);
  assert.equal(sqlite.prepare('SELECT credential_id FROM identity_native_account WHERE user_id=?').get(row.id).credential_id,credentialB64);
  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM session WHERE userId=?').get(row.id).n,1);
- await call(route+'activate',{cookie,body:{code},expected:401});
+ await call(route+'activate',{cookie,body:{},expected:401});
  await call('/api/auth/sign-in/username',{origin:identity,body:{username:'nativefixture',password},expected:403});
  const pending=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'nativefixture@Diamond.com',password}});
  assert.equal(pending.data.challengeRequired,true);assert.equal(pending.data.nativePasskeyAvailable,true);assert.equal(deliveries,1);
@@ -226,7 +245,38 @@ try{
  assert.equal(mailDeliveries,1);assert.match(legacyOTP,/^\d{6}$/);
  await call('/api/identity/email-verification/confirm',{cookie:legacy.cookie,origin:identity,body:{code:legacyOTP}});
  await legacyClaims(legacy.cookie,true);
+ // Two v2 provisional accounts each see only their own real persisted notice.
+ const secondProvisional=await call(route+'start',{body:{name:'Second provisional',username:'secondprovisional',password},extra:{'cf-connecting-ip':'192.0.2.99'}});
+ const secondNotice=(await call(route+'security-notice',{cookie:secondProvisional.cookie})).data.message;
+ assert.notEqual(secondNotice.id,welcome.id);assert.equal(secondNotice.isRead,false);
+ await call(route+'security-notice?owner='+row.id,{cookie:secondProvisional.cookie,expected:400});
+ await call(route+'security-notice',{cookie:secondProvisional.cookie,method:'PATCH',body:{isRead:true}});
+ assert.equal((await call(route+'security-notice',{cookie:secondProvisional.cookie})).data.message.isRead,true);
+ assert.equal((await call(route+'security-notice',{cookie:replacement.cookie})).data.message.id,welcome.id);
+ await call('/api/auth/get-session',{cookie:secondProvisional.cookie,origin:identity});
+ // An existing v1 in-flight row (actual password account and bootstrap,
+ // no additive notice marker) still uses the old code after actual proof.
+ env.DIAMOND_NATIVE_ONBOARDING_ENABLED='0';
+ const oldFlow=await call(route+'start',{body:{name:'Old flow fixture',username:'oldfixture',password},extra:{'cf-connecting-ip':'192.0.2.88'}});
+ const oldId=sqlite.prepare("SELECT id FROM user WHERE username='oldfixture'").get().id;
+ assert.equal(oldFlow.data.activationMethod,'mail-code');assert.equal(oldFlow.data.securityNoticeReady,false);
+ // Old rollout mode remains a real existing code flow even after v2 starts.
+ await call(route+'security-notice',{cookie:oldFlow.cookie,expected:404});
+ assert.equal((await call(route+'security-notice',{cookie:replacement.cookie})).data.message.id,welcome.id);
+ env.DIAMOND_NATIVE_ONBOARDING_ENABLED='1';
+ assert.equal((await call(route+'status',{cookie:oldFlow.cookie})).data.activationMethod,'mail-code');
+ const oldReg=(await call(route+'registration-options',{cookie:oldFlow.cookie,body:{}})).data.options;
+ const oldPair=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),oldJwk=oldPair.publicKey.export({format:'jwk'}),oldCred=randomBytes(32);
+ const oldPub=encodeCBOR(new Map([[1,2],[3,-7],[-1,1],[-2,Buffer.from(oldJwk.x,'base64url')],[-3,Buffer.from(oldJwk.y,'base64url')]]));
+ await call(route+'register-passkey',{cookie:oldFlow.cookie,body:makeRegistration(oldReg,{id:oldCred,pub:oldPub})});
+ const oldAssert=(await call(route+'assertion-options',{cookie:oldFlow.cookie,body:{}})).data.options;
+ assert.equal((await call(route+'verify-passkey',{cookie:oldFlow.cookie,body:makeAssertion(oldAssert,{id:oldCred,key:oldPair.privateKey})})).data.activationMethod,'mail-code');
+ const oldCode=(await call(route+'activation-code',{cookie:oldFlow.cookie})).data.code;
+ assert.match(oldCode,/^\d{6}$/);await call(route+'activate',{cookie:oldFlow.cookie,body:{},expected:400});
+ assert.equal((await call(route+'activate',{cookie:oldFlow.cookie,body:{code:oldCode}})).data.deviceVerified,true);
  // The identifier and network budgets reject before creating another account.
+ const capDay=new Date().toISOString().slice(0,10);
+ sqlite.prepare("UPDATE identity_native_start_budget SET count=5 WHERE day=? AND bucket NOT IN ('global','resume-global') AND count>=2").run(capDay);
  const capped=await call(route+'start',{body:{name:'Native fixture',username:'nativefixture',password},expected:429,extra:{'cf-connecting-ip':'192.0.2.88'}});
  assert.equal(capped.data.error,'TRY_LATER');
  const dayNow=new Date().toISOString().slice(0,10);
@@ -242,5 +292,5 @@ try{
  assert.equal((await call('/api/identity/native-first-capability')).data.nativeFirstEnabled,false);
  await call('/api/auth/get-session',{origin:identity,cookie:replacement.cookie,expected:403});
  env.DIAMOND_NATIVE_FIRST_ENABLED='1';
- console.log('PASS: actual Better Auth new account and scoped bootstrap cookie; real P-256 WebAuthn registration and signed assertion enforced Cloud RP/origin/UV/signature; internal activation code only after device proof, replay denied; durable native proof not email verification, real native member session, signed OAuth native-device claim, returning MFA/passkey, offline recovery replacement, generic encrypted native push, no real provider.');
+ console.log('PASS: actual Better Auth new account and scoped bootstrap cookie; real P-256 WebAuthn registration and signed assertion enforced Cloud RP/origin/UV/signature; new provisional signed-in owner notice, no initial code, actual proof activates; old in-flight code compatible; replay denied; durable native proof not email verification, real native member session, signed OAuth native-device claim, returning MFA/passkey, offline recovery replacement, generic encrypted native push, no real provider.');
 }finally{globalThis.fetch=oldFetch;sqlite?.close();await rm(dir,{recursive:true,force:true});}

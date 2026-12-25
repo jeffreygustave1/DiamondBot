@@ -34,6 +34,7 @@ interface Env {
   DIAMOND_TRUSTED_SIGNIN_ENABLED?: string;
   DIAMOND_TRUSTED_SIGNIN_SECRET?: string;
   DIAMOND_NATIVE_FIRST_ENABLED?: string;
+  DIAMOND_NATIVE_ONBOARDING_ENABLED?: string;
   DIAMOND_OAUTH_REQUIRE_VERIFIED?: string;
   DIAMOND_NATIVE_FIRST_SECRET?: string;
   DIAMOND_NATIVE_FIRST_RATE_LIMITER?: {limit(input:{key:string}):Promise<{success:boolean}>};
@@ -305,7 +306,7 @@ export default {
       const limited=await env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER.limit({key:ip+':'+lane});
       if(!limited.success) return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
-    const nativePath=/^\/api\/identity\/native-first\/(start|cancel|registration-options|register-passkey|assertion-options|verify-passkey|activation-code|activate|return\/(start|verify)|recovery\/(start|registration-options|register-passkey|assertion-options|verify-passkey|complete))$/.test(url.pathname) || /^\/api\/auth\/diamond-native\//.test(url.pathname);
+    const nativePath=/^\/api\/identity\/native-first\/(start|resume|status|security-notice|cancel|registration-options|register-passkey|assertion-options|verify-passkey|activation-code|activate|return\/(start|verify)|recovery\/(start|registration-options|register-passkey|assertion-options|verify-passkey|complete))$/.test(url.pathname) || /^\/api\/auth\/diamond-native\//.test(url.pathname);
     if(url.pathname==='/api/identity/native-first-capability') {
       if(request.method!=='GET')return Response.json({error:'METHOD_NOT_ALLOWED'},{status:405,headers:{'cache-control':'no-store'}});
       if(env.DIAMOND_NATIVE_FIRST_ENABLED!=='1')return Response.json({nativeFirstEnabled:false},{headers:{'cache-control':'no-store'}});
@@ -332,7 +333,7 @@ export default {
       const lane=request.method==='GET'?'read':'write';
       if(!(await env.DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER.limit({key:ip+':'+lane})).success)return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
-    const nativeFirst=createNativeFirst({db:env.DB,enabled:env.DIAMOND_NATIVE_FIRST_ENABLED==='1'&&env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1'&&typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET==='string'&&env.DIAMOND_TRUSTED_SIGNIN_SECRET.length>=32&&typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit==='function',secret:env.DIAMOND_NATIVE_FIRST_SECRET,authOrigin:env.APP_ORIGIN});
+    const nativeFirst=createNativeFirst({db:env.DB,onboardingEnabled:env.DIAMOND_NATIVE_ONBOARDING_ENABLED==='1',enabled:env.DIAMOND_NATIVE_FIRST_ENABLED==='1'&&env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1'&&typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET==='string'&&env.DIAMOND_TRUSTED_SIGNIN_SECRET.length>=32&&typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit==='function',secret:env.DIAMOND_NATIVE_FIRST_SECRET,authOrigin:env.APP_ORIGIN});
     const trustedPush = createTrustedSigninPush({db:env.DB,nativeEnabled:env.DIAMOND_NATIVE_FIRST_ENABLED==='1',
       enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1' && env.DIAMOND_TRUSTED_PUSH_ENABLED==='1',
       vapidPrivateJwk:env.DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK,

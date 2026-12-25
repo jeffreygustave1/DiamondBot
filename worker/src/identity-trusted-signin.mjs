@@ -79,6 +79,7 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    await db.prepare('DELETE FROM identity_session_grant WHERE expires_ms<=?').bind(now()).run();
    const {user,account}=await credentialFor(ctx,ctx.body.identifier,ctx.body.password);
    const activePolicy=await policy(user.id);
+   if(typeof user.email==='string'&&/@identity\.diamond\.invalid$/i.test(user.email)&&!await nativeVerified(user.id))fail('NATIVE_SETUP_REQUIRED','FORBIDDEN');
    if(!await verified(user)||!activePolicy)fail('STANDARD_SIGN_IN_REQUIRED','FORBIDDEN');
    const nativePasskeyAvailable=!!await nativeVerified(user.id);
    if(!await anyTrusted(user.id))fail(nativePasskeyAvailable?'NATIVE_PASSKEY_REQUIRED':'TRUSTED_DEVICE_RECOVERY_REQUIRED','FORBIDDEN');

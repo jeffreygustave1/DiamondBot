@@ -29,7 +29,7 @@ try{
  for(const f of (await readdir(join(root,'worker/migrations'))).filter(x=>x.endsWith('.sql')).sort())ids.exec(await readFile(join(root,'worker/migrations',f),'utf8'));
  for(const f of (await readdir(join(root,'worker/mail-migrations'))).filter(x=>x.endsWith('.sql')).sort())mail.exec(await readFile(join(root,'worker/mail-migrations',f),'utf8'));
  const identityCalls={n:0},mailCalls={n:0},identityDb=wrap(ids,identityCalls),mailDb=wrap(mail,mailCalls),limiter={limit:async()=>({success:true})};
- const env={DB:identityDb,MAIL_DB:mailDb,APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:limiter,DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:limiter,DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid',DIAMOND_INTERNAL_MAIL_ENABLED:'1',DIAMOND_MAIL_SECRET:randomBytes(32).toString('hex'),DIAMOND_MAIL_EDGE_LIMITER:limiter};
+ const env={DB:identityDb,MAIL_DB:mailDb,APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_NATIVE_ONBOARDING_ENABLED:'1',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:limiter,DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:limiter,DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid',DIAMOND_INTERNAL_MAIL_ENABLED:'1',DIAMOND_MAIL_SECRET:randomBytes(32).toString('hex'),DIAMOND_MAIL_EDGE_LIMITER:limiter};
  let fakeDeliveries=0,otp=null;
  globalThis.fetch=async(input,init)=>{
   assert.equal(String(input),'https://api.brevo.com/v3/smtp/email','No external network in fixture');
@@ -53,9 +53,9 @@ try{
  await call(native+'register-passkey',{cookie:boot.cookie,body:register(reg)});
  const opt=(await call(native+'assertion-options',{cookie:boot.cookie,body:{}})).data.options;
  await call(native+'verify-passkey',{cookie:boot.cookie,body:assertion(opt)});
- const activation=(await call(native+'activation-code',{cookie:boot.cookie})).data.code;
+ await call(native+'activation-code',{cookie:boot.cookie,expected:409});
  await m('session',{cookie:boot.cookie,expected:401});
- const alice=await call(native+'activate',{cookie:boot.cookie,body:{code:activation}});
+ const alice=await call(native+'activate',{cookie:boot.cookie,body:{}});
  const aliceId=ids.prepare("SELECT id FROM user WHERE username='alice-fixture'").get().id;
  assert.equal(ids.prepare('SELECT emailVerified FROM user WHERE id=?').get(aliceId).emailVerified,0);
  assert.equal((await m('session',{cookie:alice.cookie})).data.transport,'diamond-internal');
