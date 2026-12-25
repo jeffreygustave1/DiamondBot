@@ -316,7 +316,7 @@ export default {
       if(request.method!=='GET')return Response.json({error:'METHOD_NOT_ALLOWED'},{status:405,headers});
       if(env.DIAMOND_TRUSTED_SIGNIN_ENABLED!=='1')return Response.json({trustedSignInEnabled:false},{headers});
       if(typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET!=='string'||env.DIAMOND_TRUSTED_SIGNIN_SECRET.length<32||typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit!=='function')return Response.json({error:'VERIFICATION_UNAVAILABLE'},{status:503,headers});
-      return Response.json({trustedSignInEnabled:true},{headers});
+      return Response.json({trustedSignInEnabled:true,additiveTrustEnabled:true},{headers});
     }
     const stagedIdentityPath = /^\/api\/identity\/(sign-in\/(start|confirm)|sign-in-requests|trusted-device(?:\/.*)?|device-(subscribe|unsubscribe))$/.test(url.pathname)
       || /^\/api\/auth\/diamond-sign-in\//.test(url.pathname);
@@ -335,7 +335,7 @@ export default {
       if(request.method!=='GET')return Response.json({error:'METHOD_NOT_ALLOWED'},{status:405,headers:{'cache-control':'no-store'}});
       if(env.DIAMOND_QR_SIGNIN_ENABLED!=='1')return Response.json({qrEnabled:false},{headers:{'cache-control':'no-store'}});
       if(!qrConfigured)return Response.json({error:'QR_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
-      return Response.json({qrEnabled:true},{headers:{'cache-control':'no-store'}});
+      return Response.json({qrEnabled:true,additiveTrustEnabled:true},{headers:{'cache-control':'no-store'}});
     }
     if(qrPath){
       if(!qrConfigured)return Response.json({error:'QR_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});

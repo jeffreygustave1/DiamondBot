@@ -116,6 +116,39 @@ try{
  await q('approve/confirm',{cookie:alice.cookie,body:{...staleFields,credential:alice.k.assertion(staleOptions,{counter:3})}});
  await call('/api/auth/sign-out',{origin:identity,cookie:alice.cookie,body:{}});
  await q('redeem',{cookie:stale.cookie,body:{},expected:403});
+ // Genuine native A approves B with optional trust; trust is additive,
+ // and both devices may view C's Mail challenge. No backup contact exists.
+ let counter=2;
+ const trustViaQr=async()=>{
+  const r=await q('start',{body:{}}),fields={requestId:r.data.requestId,matchingNumber:r.data.matchingNumber};
+  const opt=(await q('approve/options',{cookie:bob.cookie,body:fields})).data.options;
+  await q('approve/confirm',{cookie:bob.cookie,body:{...fields,credential:bob.k.assertion(opt,{counter:counter++})}});
+  return q('redeem',{cookie:r.cookie,body:{trustThisDevice:true}});
+ };
+ const nativeB=await trustViaQr();assert.deepEqual(nativeB.data,{ok:true,enrolled:true});
+ const nativeC=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'qr-bob',password}});
+ await call('/api/identity/sign-in-requests',{origin:identity,cookie:nativeC.cookie,expected:401});
+ const aRequests=(await call('/api/identity/sign-in-requests',{origin:identity,cookie:bob.cookie})).data.requests,bRequests=(await call('/api/identity/sign-in-requests',{origin:identity,cookie:nativeB.cookie})).data.requests;
+ assert.deepEqual(aRequests,bRequests);assert.equal(aRequests.length,1);
+ const nativeCSigned=await call('/api/identity/sign-in/confirm',{origin:identity,cookie:nativeC.cookie,body:{code:aRequests[0].code,trustThisDevice:true}});
+ assert.deepEqual(nativeCSigned.data,{ok:true,enrolled:true});
+ for(let i=0;i<7;i++)assert.deepEqual((await trustViaQr()).data,{ok:true,enrolled:true});
+ const ownerTrusted=()=>sqlite.prepare('SELECT COUNT(*) AS n FROM identity_trusted_session WHERE user_id=?').get(bob.uid).n;
+ assert.equal(ownerTrusted(),10);
+ const capped=await trustViaQr();assert.deepEqual(capped.data,{ok:true,enrolled:false,trustLimitReached:true});
+ assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:capped.cookie})).data.user.id,bob.uid);
+ await call('/api/identity/sign-in-requests',{origin:identity,cookie:capped.cookie,expected:403});
+ const cappedMail=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'qr-bob',password}});
+ const cappedCode=(await call('/api/identity/sign-in-requests',{origin:identity,cookie:bob.cookie})).data.requests[0].code;
+ const cappedSigned=await call('/api/identity/sign-in/confirm',{origin:identity,cookie:cappedMail.cookie,body:{code:cappedCode,trustThisDevice:true}});
+ assert.deepEqual(cappedSigned.data,{ok:true,enrolled:false,trustLimitReached:true});
+ assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:cappedSigned.cookie})).data.user.id,bob.uid);
+ const returnPasskey=await call(native+'return/start',{body:{identifier:'qr-bob',password}});
+ const capPasskey=await call(native+'return/verify',{cookie:returnPasskey.cookie,body:bob.k.assertion(returnPasskey.data.options,{counter:counter++})});
+ assert.deepEqual(capPasskey.data,{ok:true,deviceVerified:true,enrolled:false,trustLimitReached:true});
+ assert.equal(ownerTrusted(),10);
+ assert.equal((await call('/api/identity/trusted-device',{origin:identity,cookie:bob.cookie})).data.enrolled,true);
+ assert.equal((await call('/api/identity/trusted-device',{origin:identity,cookie:nativeB.cookie})).data.enrolled,true);
  const day=new Date().toISOString().slice(0,10);
  // A household already exhausted under the prior ten-start limit can use
  // the remaining twenty starts without refunding or clearing its daily count.
