@@ -46,6 +46,9 @@ export function createQrSignIn({db,enabled=false,secret,nativeVerified=async()=>
  const numberFor=async ref=>String(BigInt('0x'+await mac('qr-matching-number',ref))%10000n).padStart(4,'0');
  const day=()=>new Date(now()).toISOString().slice(0,10);
  const budget=(scope,ceiling)=>db.prepare('INSERT INTO identity_qr_budget(scope,day,count,ceiling) VALUES(?,?,1,?) ON CONFLICT(scope,day) DO UPDATE SET count=count+1').bind(scope,day(),ceiling);
+ // Existing network buckets at the previous cap retain every counted attempt.
+ // Only the exact old network ceiling is upgraded within the start transaction.
+ const startNetworkBudget=scope=>db.prepare("INSERT INTO identity_qr_budget(scope,day,count,ceiling) VALUES(?,?,1,30) ON CONFLICT(scope,day) DO UPDATE SET count=count+1,ceiling=CASE WHEN ceiling=10 THEN 30 ELSE ceiling END").bind(scope,day());
  const requestBudget=()=>budget('qr-global-actions',5000).run();
  async function requester(request){
   const token=cookieFrom(request);if(!/^[a-f0-9]{64}$/.test(token??''))fail('QR_REQUESTER_REQUIRED',401);
@@ -109,7 +112,7 @@ export function createQrSignIn({db,enabled=false,secret,nativeVerified=async()=>
    if(action==='start'){
     if(Object.keys(fields).length)fail('INVALID_REQUEST');
     const ip=request.headers.get('cf-connecting-ip');const network=ip&&ip.length<=64?networkKey(ip):null;if(!network)fail('QR_UNAVAILABLE',503);
-    await db.batch([budget('qr-global-start',100),budget(await mac('qr-start-network',network),10)]);
+    await db.batch([budget('qr-global-start',100),startNetworkBudget(await mac('qr-start-network',network))]);
     // Reference/token hashes for expired requests retained at most until a
     // bounded later start cleanup. No day-of budget refunds.
     await db.batch([

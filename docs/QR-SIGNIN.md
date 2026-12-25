@@ -25,7 +25,7 @@ Migration `0026_identity_qr_signin.sql` (identity DB additive), explicit Worker 
 
 ## Abuse controls and storage
 
-Dedicated edge throttling before DB/identity lookup; durable global 5000 QR actions/day, 100 starts/day, 10 starts/network/day (IPv4 address / IPv6 /64), 20 approval options/owner/day. Each request max three option generations, five assertion attempts per issued challenge and 60 polls. Bounded expired request/old budget cleanup (100 per later start; no daily refund). Only requester HMAC hash stored, no raw bearer or account/password in QR. Matching number is HMAC-derived from reference and secret, not authentication. All endpoint responses no-store; exact Cloud Origin and CSRF checks for writes, cross-origin read denied. User verification is authenticator gesture/cryptographic proof, not hardware attestation or identity document.
+Dedicated edge throttling before DB/identity lookup; durable global 5000 QR actions/day, 100 starts/day, 30 starts/network/day (IPv4 address / IPv6 /64), 20 approval options/owner/day. Each request max three option generations, five assertion attempts per issued challenge and 60 polls. Bounded expired request/old budget cleanup (100 per later start; no daily refund). Existing same-day network counters at the previous limit of 10 are upgraded atomically in the next accepted start, retaining every prior attempt. Only requester HMAC hash stored, no raw bearer or account/password in QR. Matching number is HMAC-derived from reference and secret, not authentication. All endpoint responses no-store; exact Cloud Origin and CSRF checks for writes, cross-origin read denied. User verification is authenticator gesture/cryptographic proof, not hardware attestation or identity document.
 
 ## Validation and rollout
 
