@@ -37,3 +37,5 @@ for i in {1..40}; do
 done
 curl -fsS --max-time 3 http://127.0.0.1:18791/api/health >/dev/null
 node scripts/test-cloud-identity-canary.mjs
+
+if [[ "${CLOUD_IDENTITY_BROWSER_TEST:-}" == 1 ]]; then node scripts/test-cloud-identity-browser.mjs; fi

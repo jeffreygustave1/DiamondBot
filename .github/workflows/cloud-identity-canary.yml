@@ -19,4 +19,6 @@ jobs:
         with:
           node-version: 22
       - run: npm install --no-audit --no-fund
-      - run: bash scripts/cloud-identity-canary.sh --disposable-local
+      - run: npm install --no-save --no-audit --no-fund playwright
+      - run: npx playwright install chromium
+      - run: CLOUD_IDENTITY_BROWSER_TEST=1 bash scripts/cloud-identity-canary.sh --disposable-local
