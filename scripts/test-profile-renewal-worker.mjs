@@ -31,7 +31,7 @@ try{
   if(dest.pathname==='/consent'){const keys=new Set(['sig','ba_param',...dest.searchParams.getAll('ba_param')]),query=new URLSearchParams([...dest.searchParams].filter(([key])=>keys.has(key))).toString();const decision=await call('/api/auth/oauth2/consent',{method:'POST',headers:{origin,cookie:c,'content-type':'application/json'},body:JSON.stringify({accept:true,oauth_query:query})});assert.equal(decision.status,200);dest=new URL((await decision.json()).url);}
   assert.equal(dest.searchParams.get('state'),state);const r2=await call('/api/auth/oauth2/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',client_id:client,redirect_uri:callback,code:dest.searchParams.get('code'),code_verifier:verifier})});assert.equal(r2.status,200);return r2.json();
  }
- const refresh=(token)=>call('/api/auth/oauth2/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'refresh_token',client_id:client,refresh_token:token,scope})});
+ const refresh=(token)=>call('/api/auth/oauth2/token',{method:'POST',headers:{origin:site,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'refresh_token',client_id:client,refresh_token:token,scope})});
  const proof=token=>call('/api/identity/scoped-profile-account',{headers:{origin:site,authorization:'Bearer '+token}});
  const revoked=token=>call('/api/identity/scoped-profile-revoke',{method:'POST',headers:{origin:site,authorization:'Bearer '+token,'x-diamond-token-kind':'refresh'}});
  const row=t=>sqlite.prepare('SELECT * FROM oauthRefreshToken WHERE token=?').get(hash(t));
@@ -59,6 +59,7 @@ try{
  // Original issuer session removal (default offline scope would survive).
  const d=await grant(await device()),dRow=row(d.refresh_token);sqlite.prepare('DELETE FROM session WHERE id=?').run(dRow.sessionId);
  assert.equal((await refresh(d.refresh_token)).status,400);assert.ok(row(d.refresh_token).revoked);assert.equal((await proof(d.access_token)).status,401);
+ const idle=await grant(await device()),idleRow=row(idle.refresh_token);sqlite.prepare('UPDATE oauthRefreshToken SET createdAt=? WHERE id=?').run(new Date(Date.now()-72*3600000-1000).toISOString(),idleRow.id);assert.equal((await refresh(idle.refresh_token)).status,400);
  const e=await grant(await device()),eRow=row(e.refresh_token);sqlite.prepare('UPDATE session SET expiresAt=? WHERE id=?').run(new Date(Date.now()+14*86400000).toISOString(),eRow.sessionId);offset+=7*86400000+1000;assert.equal((await refresh(e.refresh_token)).status,400);
- console.log('PASS actual dedicated 4-scope refresh, >600s clock advancement+rotation, per-family replay revoke, other device unaffected, locked/removed issuer session deny, logout own family, 7d absolute cap, old grant no refresh');
+ console.log('PASS actual dedicated 4-scope refresh, >600s clock advancement+rotation, per-family replay revoke, other device unaffected, locked/removed issuer session deny, logout own family, 7d absolute/72h idle caps, old grant no refresh');
 }finally{globalThis.Date=RealDate;sqlite?.close();await rm(dir,{recursive:true,force:true});}

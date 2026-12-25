@@ -3,7 +3,7 @@
  * the original live issuer session, with per-family rotation/revoke only. */
 import {handleProfilePhoto} from './identity-profile-photo.mjs';
 export const PROFILE_SCOPE='profile_photo:write',PROFILE_CLIENT='AgB4VQm1xL3k9C0fN6wR2vP7dY5sH8zU',PROFILE_RENEWAL_SCOPE='offline_access';
-const SITE='https://diamondsite.pages.dev',MAX_AGE=7*86400000;
+const SITE='https://diamondsite.pages.dev',MAX_AGE=7*86400000,MAX_IDLE=72*3600000;
 const HEADERS={'cache-control':'private, no-store','x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin','referrer-policy':'no-referrer'};
 const failure=(error,status)=>Response.json({error},{status,headers:HEADERS});
 const oauthError=(status=400)=>Response.json({error:'invalid_grant'},{status,headers:HEADERS});
@@ -58,10 +58,10 @@ async function revokeFamily(db,row,now){
  ]);
 }
 async function refreshRow(db,hash){
- return db.prepare('SELECT r.id,r.token,r.clientId,r.sessionId,r.userId,r.authorizationCodeId,r.scopes,r.revoked,r.expiresAt,s.createdAt AS sessionCreated,s.expiresAt AS sessionExpires,u.emailVerified,co.scopes AS consentScopes,c.disabled,CASE WHEN l.session_id IS NULL THEN 0 ELSE 1 END AS locked FROM oauthRefreshToken r JOIN oauthClient c ON c.clientId=r.clientId LEFT JOIN session s ON s.id=r.sessionId AND s.userId=r.userId LEFT JOIN user u ON u.id=r.userId LEFT JOIN oauthConsent co ON co.clientId=r.clientId AND co.userId=r.userId LEFT JOIN identity_locked_session l ON l.session_id=r.sessionId WHERE r.token=? AND r.clientId=? LIMIT 1').bind(hash,PROFILE_CLIENT).first();
+ return db.prepare('SELECT r.id,r.token,r.clientId,r.sessionId,r.userId,r.authorizationCodeId,r.scopes,r.revoked,r.expiresAt,r.createdAt AS refreshCreated,s.createdAt AS sessionCreated,s.expiresAt AS sessionExpires,u.emailVerified,co.scopes AS consentScopes,c.disabled,CASE WHEN l.session_id IS NULL THEN 0 ELSE 1 END AS locked FROM oauthRefreshToken r JOIN oauthClient c ON c.clientId=r.clientId LEFT JOIN session s ON s.id=r.sessionId AND s.userId=r.userId LEFT JOIN user u ON u.id=r.userId LEFT JOIN oauthConsent co ON co.clientId=r.clientId AND co.userId=r.userId LEFT JOIN identity_locked_session l ON l.session_id=r.sessionId WHERE r.token=? AND r.clientId=? LIMIT 1').bind(hash,PROFILE_CLIENT).first();
 }
 async function liveRenewal(row,nativeVerified,now){
- return !!row&&row.disabled===0&&!!row.sessionId&&!!row.authorizationCodeId&&!row.locked&&validScopes(row,true)&&scopes(row.scopes,true).includes(PROFILE_RENEWAL_SCOPE)&&Number.isFinite(deadline(row))&&deadline(row)>now()&&stamp(row.expiresAt)>now()&&(row.emailVerified===1||row.emailVerified===true||await nativeVerified(row.userId));
+ return !!row&&row.disabled===0&&!!row.sessionId&&!!row.authorizationCodeId&&!row.locked&&validScopes(row,true)&&scopes(row.scopes,true).includes(PROFILE_RENEWAL_SCOPE)&&Number.isFinite(deadline(row))&&deadline(row)>now()&&stamp(row.expiresAt)>now()&&Number.isFinite(stamp(row.refreshCreated))&&stamp(row.refreshCreated)+MAX_IDLE>now()&&(row.emailVerified===1||row.emailVerified===true||await nativeVerified(row.userId));
 }
 // Intercept only dedicated client's refresh grant; all other provider grants
 // continue unchanged. The provider's offline_access default survives issuer
@@ -82,7 +82,7 @@ export async function guardProfileRefresh(request,{enabled=false,db,nativeVerifi
  }
  p=new URLSearchParams(raw);
  if(!p.getAll('client_id').includes(PROFILE_CLIENT)||!p.getAll('grant_type').includes('refresh_token'))return null;
- if(rawPath!='/api/auth/oauth2/token'||!enabled||p.getAll('client_id').length!==1||p.getAll('grant_type').length!==1||p.getAll('refresh_token').length!==1||!tokenShape(p.get('refresh_token'))||p.has('resource')||p.has('client_secret')||p.has('scope')&&p.get('scope')!=='openid profile profile_photo:write offline_access')return oauthError();
+ if(rawPath!=='/api/auth/oauth2/token'||request.headers.get('origin')!==SITE||request.headers.has('cookie')||!enabled||p.getAll('client_id').length!==1||p.getAll('grant_type').length!==1||p.getAll('refresh_token').length!==1||!tokenShape(p.get('refresh_token'))||p.has('resource')||p.has('client_secret')||p.has('scope')&&p.get('scope')!=='openid profile profile_photo:write offline_access')return oauthError();
  try{
   const hash=await digest(p.get('refresh_token')),row=await refreshRow(db,hash);
   if(!await liveRenewal(row,nativeVerified,now)||row.revoked){await revokeFamily(db,row,now);return oauthError();}
