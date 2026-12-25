@@ -132,6 +132,7 @@ try{
  const trustedLogin=await call("/api/identity/sign-in/confirm",{origin:identity,cookie:pending.cookie,body:{code:signInCode}});
  assert.equal((await call("/api/auth/get-session",{cookie:trustedLogin.cookie,origin:identity})).data.user.id,native.id);
  const backup="/api/identity/sign-in/backup/";
+ await call(backup+"start",{origin:identity,body:{identifier:"nativefixture",password},expected:400});
  const trustRows=uid=>sqlite.prepare("SELECT session_id FROM identity_trusted_session WHERE user_id=? ORDER BY session_id").all(uid).map(r=>r.session_id);
  const nativeTrustBefore=trustRows(native.id);
  const backupCap=(await call("/api/identity/sign-in-capability",{origin:identity})).data;
@@ -194,7 +195,7 @@ try{
  const legacyLogin=await call("/api/identity/sign-in/confirm",{origin:identity,cookie:legacyPending.cookie,body:{code:legacySignInCode}});
  assert.equal((await call("/api/auth/get-session",{cookie:legacyLogin.cookie,origin:identity})).data.user.id,luid);
  const legacyTrustBefore=trustRows(luid);
- const legacyBackup=await call(backup+"start",{origin:identity,body:{identifier:"legacyfixture",password}});
+ const legacyBackup=await call(backup+"start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password}});
  const legacyBackupCode=backupCodes.get("legacyprimary@example.net");
  const legacyBackupSigned=await call(backup+"confirm",{origin:identity,cookie:legacyBackup.cookie,body:{code:legacyBackupCode}});
  assert.deepEqual(legacyBackupSigned.data,{ok:true});assert.deepEqual(trustRows(luid),legacyTrustBefore);
@@ -283,12 +284,12 @@ try{
  assert.equal(aliasRequestCodes.size,aliasCountBefore);
  sqlite.prepare("UPDATE identity_backup_signin SET created_ms=created_ms-61000 WHERE user_id=?").run(luid);
  const backupBefore=backupDeliveries;
- await call(backup+"start",{origin:identity,body:{identifier:"legacyfixture",password},expected:429});
+ await call(backup+"start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password},expected:429});
  assert.equal(backupDeliveries,backupBefore);
 
  env.DIAMOND_BACKUP_SIGNIN_ENABLED="0";
  assert.equal((await call("/api/identity/sign-in-capability",{origin:identity})).data.backupSignInEnabled,false);
- await call(backup+"start",{origin:identity,body:{identifier:"legacyfixture",password},expected:503});
+ await call(backup+"start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password},expected:503});
  env.DIAMOND_EMAIL_ALIAS_ENABLED="0";await get(a,"",503);
  assert.deepEqual(sqlite.prepare("PRAGMA foreign_key_check").all(),[]);
  console.log("PASS actual signed native/legacy alias link+step-up+mocked Brevo+verified lookup, primary collision triggers, replay/owner restrictions, alias unlink/pending sign-in invalidation, immutable subject and native emailVerified unchanged");
