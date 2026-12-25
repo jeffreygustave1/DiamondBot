@@ -26,3 +26,12 @@ namespace_id = "2026122501"
   [ratelimits.simple]
   limit = 15
   period = 60
+
+# Bounded staged trusted-device interactions per location. Disabled feature
+# does not invoke this binding; durable D1 per-account/global caps also apply.
+[[ratelimits]]
+name = "DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER"
+namespace_id = "2026122502"
+  [ratelimits.simple]
+  limit = 60
+  period = 60

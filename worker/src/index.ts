@@ -6,6 +6,8 @@ import { handleSiteRoutes } from './sites';
 import { handleWidgetRoutes } from './widget';
 import { handleLoungeRoutes } from './lounge';
 import { getWatchCatalog } from './watch-catalog';
+import { createTrustedSigninPush } from './identity-trusted-push.mjs';
+import { createTrustedSignIn } from './identity-trusted-signin.mjs';
 import { claimLegacyId } from './identity-claim.mjs';
 import { createBrevoVerificationSender, handleEmailVerification } from './identity-email-verification.mjs';
 import { createBrevoRecoverySender, handleIdentityRecovery } from './identity-recovery.mjs';
@@ -18,6 +20,14 @@ interface Env {
   DISCORD_PUBLIC_KEY?: string;
   DIAMOND_EMAIL_VERIFICATION_ENABLED?: string;
   DIAMOND_OTP_SECRET?: string;
+  DIAMOND_TRUSTED_SIGNIN_ENABLED?: string;
+  DIAMOND_TRUSTED_SIGNIN_SECRET?: string;
+  // Explicitly opt-in; never expose the VAPID private JWK to clients.
+  DIAMOND_TRUSTED_PUSH_ENABLED?: string;
+  DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK?: string;
+  DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT?: string;
+  // Configure a dedicated Workers Rate Limiting binding before opt-in rollout.
+  DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?: { limit(input:{key:string}):Promise<{success:boolean}> };
   BREVO_API_KEY?: string;
   BREVO_VERIFICATION_FROM?: string;
   DIAMOND_PASSWORD_RECOVERY_ENABLED?: string;
@@ -45,7 +55,7 @@ async function verifyDiscordRequest(request: Request, body: string, publicKeyHex
 function discordEphemeral(content: string): Response {
   return Response.json({ type: 4, data: { content, flags: 64, allowed_mentions: { parse: [] } } }, { headers: { 'cache-control': 'no-store' } });
 }
-function createAuth(env: Env) {
+function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSignIn>) {
   const recoverySender = env.DIAMOND_PASSWORD_RECOVERY_ENABLED === '1'
     ? createBrevoRecoverySender({ apiKey: env.BREVO_API_KEY, from: env.BREVO_VERIFICATION_FROM })
     : null;
@@ -58,7 +68,7 @@ function createAuth(env: Env) {
     // a fresh database check with disableCookieCache.
     session: {
       cookieCache: {
-        enabled: true,
+        enabled: env.DIAMOND_TRUSTED_SIGNIN_ENABLED !== '1',
         maxAge: 60,
         strategy: 'compact',
       },
@@ -66,11 +76,17 @@ function createAuth(env: Env) {
     trustedOrigins: [env.APP_ORIGIN, 'https://diamondchat.pages.dev', 'https://diamondsite.pages.dev', 'https://diamond-lounge.pages.dev', 'https://diamondlux.pages.dev'],
     disabledPaths: ['/token'],
     plugins: [
+      trustedSignin.plugin,
       username({ minUsernameLength: 3, maxUsernameLength: 32, usernameValidator: (value) => /^[A-Za-z0-9._-]+$/.test(value) }),
       jwt({ disableSettingJwtHeader: true }),
       oauthProvider({
         loginPage: '/sign-in',
         consentPage: '/consent',
+        // OAuth provider also invokes authorization internally after a signed
+        // login/signup request. Gate inside the provider, not only HTTP paths.
+        ...(env.DIAMOND_TRUSTED_SIGNIN_ENABLED === '1' ? {
+          signup: { page: '/sign-in', shouldRedirect: ({user}) => !user.emailVerified },
+        } : {}),
         scopes: ['openid', 'profile'],
         requireOpenId: true,
         allowDynamicClientRegistration: false,
@@ -91,6 +107,7 @@ function createAuth(env: Env) {
       }),
     ],
     databaseHooks: {
+      session: { create: { before: trustedSignin.beforeSession } },
       user: {
         create: {
           before: async (user) => {
@@ -239,7 +256,57 @@ export default {
     const loungeResponse = await handleLoungeRoutes(request, env);
     if (loungeResponse) return loungeResponse;
 
-    const auth = createAuth(env);
+    // Throttle every staged identity path before account lookup or D1 reads,
+    // including direct plugin endpoints. No production binding = unavailable.
+    if(url.pathname==='/api/identity/sign-in-capability') {
+      const headers={'cache-control':'no-store'};
+      if(request.method!=='GET')return Response.json({error:'METHOD_NOT_ALLOWED'},{status:405,headers});
+      if(env.DIAMOND_TRUSTED_SIGNIN_ENABLED!=='1')return Response.json({trustedSignInEnabled:false},{headers});
+      if(typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET!=='string'||env.DIAMOND_TRUSTED_SIGNIN_SECRET.length<32||typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit!=='function')return Response.json({error:'VERIFICATION_UNAVAILABLE'},{status:503,headers});
+      return Response.json({trustedSignInEnabled:true},{headers});
+    }
+    const stagedIdentityPath = /^\/api\/identity\/(sign-in\/(start|confirm)|sign-in-requests|trusted-device(?:\/.*)?|device-(subscribe|unsubscribe))$/.test(url.pathname)
+      || /^\/api\/auth\/diamond-sign-in\//.test(url.pathname);
+    if(stagedIdentityPath && env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1') {
+      const ip=request.headers.get('cf-connecting-ip');
+      if(!ip || ip.length>64 || !env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER) return Response.json({error:'VERIFICATION_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      const lane=url.pathname==='/api/identity/sign-in-requests'?'inbox':url.pathname==='/api/identity/trusted-device'&&request.method==='GET'?'state':'auth';
+      const limited=await env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER.limit({key:ip+':'+lane});
+      if(!limited.success) return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
+    }
+    const trustedPush = createTrustedSigninPush({db:env.DB,
+      enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1' && env.DIAMOND_TRUSTED_PUSH_ENABLED==='1',
+      vapidPrivateJwk:env.DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK,
+      vapidSubject:env.DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT,
+    });
+    const trustedSignin = createTrustedSignIn({push:trustedPush,queue:typeof ctx?.waitUntil==='function' ? (task:Promise<unknown>)=>ctx.waitUntil(task) : undefined,db:env.DB,origin:env.APP_ORIGIN,
+      enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1',secret:env.DIAMOND_TRUSTED_SIGNIN_SECRET,
+      send:env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1' ? createBrevoVerificationSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}) : null,
+    });
+    const auth = createAuth(env,trustedSignin);
+    const noStoreIdentity = async (r:Request) => {
+      const response=await auth.handler(r);
+      const headers=new Headers(response.headers);headers.set('cache-control','no-store');
+      return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+    };
+    if(/^\/api\/auth\/diamond-sign-in\//.test(url.pathname)) return noStoreIdentity(request);
+    if (/^\/api\/identity\/trusted-device\/recovery\/(start|confirm|complete)$/.test(url.pathname)) {
+      const forwarded=new URL(request.url);
+      forwarded.pathname=url.pathname.replace('/api/identity/trusted-device/recovery/','/api/auth/diamond-sign-in/recovery/');
+      return noStoreIdentity(new Request(forwarded,request));
+    }
+    if (url.pathname === '/api/identity/sign-in/start' || url.pathname === '/api/identity/sign-in/confirm') {
+      const forwarded = new URL(request.url);
+      forwarded.pathname = url.pathname.replace('/api/identity/sign-in/', '/api/auth/diamond-sign-in/');
+      return noStoreIdentity(new Request(forwarded,request));
+    }
+    if (['/api/identity/trusted-device','/api/identity/sign-in-requests','/api/identity/trusted-device/enroll/request','/api/identity/trusted-device/enroll/confirm','/api/identity/device-subscribe','/api/identity/device-unsubscribe'].includes(url.pathname)) {
+      return trustedSignin.handle(request,()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}));
+    }
+    if(env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1' && /^\/api\/auth\/oauth2\/(authorize|consent|continue)\/?$/.test(url.pathname)) {
+      const session=await auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}});
+      if(session && !session.user.emailVerified) return Response.json({error:'VERIFIED_SESSION_REQUIRED'},{status:403,headers:{'cache-control':'no-store'}});
+    }
     if (url.pathname === '/api/identity/recovery/request' || url.pathname === '/api/identity/recovery/reset') {
       const recoverySender = env.DIAMOND_PASSWORD_RECOVERY_ENABLED === '1'
         ? createBrevoRecoverySender({ apiKey: env.BREVO_API_KEY, from: env.BREVO_VERIFICATION_FROM })
