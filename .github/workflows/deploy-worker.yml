@@ -21,6 +21,16 @@ on:
         required: false
         default: ""
         type: string
+      trusted_signin:
+        description: "Optional: type TRUSTED to enable reviewed opt-in trusted-device sign-in"
+        required: false
+        default: ""
+        type: string
+      trusted_push:
+        description: "Optional: type PUSH to enable generic encrypted Web Push (requires TRUSTED)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -54,8 +64,13 @@ jobs:
           APP_ORIGIN: "https://diamondbot.pages.dev"
           DISCORD_PUBLIC_KEY: "22292df819c1d0f5082b59ffcd6f96d0bf04a515ae372fa1a97d5b314df58d04"
           BETTER_AUTH_SECRET: ${{ secrets.DIAMOND_BOT_BETTER_AUTH_SECRET }}
+          TRUSTED_PUSH_CONFIRMATION: ${{ inputs.trusted_push }}
+          TRUSTED_SIGNIN_CONFIRMATION: ${{ inputs.trusted_signin }}
         run: |
           set -euo pipefail
+          if [[ "$TRUSTED_PUSH_CONFIRMATION" == PUSH && "$TRUSTED_SIGNIN_CONFIRMATION" != TRUSTED ]]; then
+            echo "Push requires explicit trusted sign-in activation."; exit 1
+          fi
           test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "Missing GitHub variable CLOUDFLARE_ACCOUNT_ID"; exit 1; }
           test -n "$CLOUDFLARE_API_TOKEN" || { echo "Missing GitHub secret CLOUDFLARE_API_TOKEN"; exit 1; }
           test -n "$D1_DATABASE_ID" || { echo "Missing GitHub variable DIAMOND_BOT_D1_DATABASE_ID"; exit 1; }
@@ -112,6 +127,30 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: printf '%s' '1' | npx wrangler secret put DIAMOND_PASSWORD_RECOVERY_ENABLED --config worker/wrangler.toml
+
+      - name: Install trusted-device feature secrets (explicit activation only)
+        if: ${{ inputs.trusted_signin == 'TRUSTED' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          DIAMOND_TRUSTED_SIGNIN_SECRET: ${{ secrets.DIAMOND_TRUSTED_SIGNIN_SECRET }}
+          DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK: ${{ secrets.DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK }}
+          ENABLE_PUSH: ${{ inputs.trusted_push == 'PUSH' }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE' | npx wrangler secret bulk --config worker/wrangler.toml
+          import { createPrivateKey } from 'node:crypto';
+          const e=process.env,secret=e.DIAMOND_TRUSTED_SIGNIN_SECRET;
+          if(typeof secret!=='string'||secret.length<32)throw Error('Missing independent trusted-device secret.');
+          const out={DIAMOND_TRUSTED_SIGNIN_SECRET:secret,DIAMOND_TRUSTED_SIGNIN_ENABLED:'1'};
+          if(e.ENABLE_PUSH==='true'){
+            const jwk=JSON.parse(e.DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK||'null');
+            if(jwk?.kty!=='EC'||jwk?.crv!=='P-256'||typeof jwk.d!=='string')throw Error('Missing valid VAPID private key.');
+            createPrivateKey({key:jwk,format:'jwk'});
+            Object.assign(out,{DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(jwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:'https://diamondcloud.pages.dev'});
+          }
+          process.stdout.write(JSON.stringify(out));
+          NODE
 
       - name: Deploy Diamond Bot API Worker
         env:
