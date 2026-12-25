@@ -5,6 +5,13 @@ import { parsePublicSignInIdentifier, publicIdentifierMessage } from './identity
 const TTL=300000, ENROLL_TTL=600000, COOKIE='__Host-diamond-pending-signin', RECOVERY_COOKIE='__Host-diamond-pending-recovery', BACKUP_COOKIE='__Host-diamond-pending-backup-signin';
 const json=(x,status=200)=>Response.json(x,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
 const fail=(code,status='BAD_REQUEST')=>{throw new APIError(status,{message:code,code});};
+// Only coarse edge-supplied network geography; never store IP, city, GPS,
+// coordinates, or a client-controlled header. Network/VPN location can differ.
+export function coarseSignInLocation(cf){
+ const country=typeof cf?.country==='string'&&/^[A-Z]{2}$/.test(cf.country)&&!['XX','T1'].includes(cf.country)?cf.country:'';
+ const region=country&&typeof cf?.region==='string'&&cf.region.length<=64&&/^[\p{L}\p{M}][\p{L}\p{M} .’'’-]*$/u.test(cf.region)?cf.region:'';
+ return {country,region};
+}
 const validId=x=>typeof x==='string'&&x.length>0&&x.length<=128;
 const hex=bytes=>Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
 const rand=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -37,7 +44,7 @@ export function createBrevoBackupSigninSender({apiKey,from,fetcher=fetch}={}){
 }
 const backupContactGuard="((?='primary' AND EXISTS(SELECT 1 FROM user WHERE id=? AND email=? AND emailVerified=1)) OR (?='alias' AND EXISTS(SELECT 1 FROM identity_verified_email_alias WHERE user_id=? AND email_normalized=? AND lookup_hash=?)))";
 const backupArgs=(uid,contact)=>[contact.kind,uid,contact.email,contact.kind,uid,contact.email,contact.aliasHash];
-export function createTrustedSignIn({db,origin,enabled,secret,send,backupSend,push,queue,nativeVerified=async()=>false,resolveEmailAlias=async()=>null,fullIdRequired=false,legacyQrVerified=async()=>false,now=()=>Date.now()}){
+export function createTrustedSignIn({db,origin,enabled,secret,send,backupSend,push,queue,nativeVerified=async()=>false,resolveEmailAlias=async()=>null,fullIdRequired=false,legacyQrVerified=async()=>false,networkLocation={},now=()=>Date.now()}){
  const verified=async u=>isVerified(u)||!!(u?.id&&await nativeVerified(u.id));
  const configured=enabled&&typeof secret==='string'&&secret.length>=32;
  let permittedUser=null,permittedPurpose='signin',permittedEpoch=null; // only this request's actual successful challenge can grant session creation.
@@ -173,7 +180,7 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,backupSend,pu
    const id=crypto.randomUUID(),token=rand(),tokenHash=await mac(secret,'pending-token',token),stamp=await mac(secret,'password-stamp',account.password),t=now();
    const inserted=await db.batch([
     db.prepare("DELETE FROM identity_pending_signin WHERE user_id=? AND expires_ms<=?").bind(user.id,t),
-    db.prepare("INSERT INTO identity_pending_signin(id,user_id,token_hash,password_stamp,policy_epoch,created_ms,expires_ms,state) SELECT ?,?,?,?,?,?,?,'pending' WHERE (SELECT COUNT(*) FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>?)<5 AND EXISTS(SELECT 1 FROM identity_signin_policy WHERE user_id=? AND epoch=?)"+(aliasHash?" AND EXISTS(SELECT 1 FROM identity_verified_email_alias WHERE user_id=? AND lookup_hash=?)":"")).bind(id,user.id,tokenHash,stamp,activePolicy.epoch,t,t+TTL,user.id,t,user.id,activePolicy.epoch,...(aliasHash?[user.id,aliasHash]:[]))
+    db.prepare("INSERT INTO identity_pending_signin(id,user_id,token_hash,password_stamp,policy_epoch,created_ms,expires_ms,state,location_country,location_region) SELECT ?,?,?,?,?,?,?,'pending',?,? WHERE (SELECT COUNT(*) FROM identity_pending_signin WHERE user_id=? AND state IN ('pending','approved') AND attempts<5 AND expires_ms>?)<5 AND EXISTS(SELECT 1 FROM identity_signin_policy WHERE user_id=? AND epoch=?)"+(aliasHash?" AND EXISTS(SELECT 1 FROM identity_verified_email_alias WHERE user_id=? AND lookup_hash=?)":"")).bind(id,user.id,tokenHash,stamp,activePolicy.epoch,t,t+TTL,networkLocation.country||'',networkLocation.region||'',user.id,t,user.id,activePolicy.epoch,...(aliasHash?[user.id,aliasHash]:[]))
    ]);
    if(inserted[1].meta?.changes!==1)fail('TRY_LATER','TOO_MANY_REQUESTS');
    ctx.setCookie(COOKIE,token,cookieOptions);
@@ -190,17 +197,17 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,backupSend,pu
    const token=ctx.getCookie(COOKIE);
    if(typeof token!=='string'||!/^[0-9a-f]{64}$/.test(token))fail('INVALID_OR_EXPIRED_CODE');
    const hash=await mac(secret,'pending-token',token),t=now();
-   const row=await db.prepare("SELECT * FROM identity_pending_signin WHERE token_hash=? AND state='pending' AND attempts<5 AND expires_ms>?").bind(hash,t).first();
-   if(!row)fail('INVALID_OR_EXPIRED_CODE');
+   const row=await db.prepare("SELECT * FROM identity_pending_signin WHERE token_hash=? AND state='approved' AND attempts<5 AND expires_ms>?").bind(hash,t).first();
+   if(!row||!validId(row.approved_session_id)||!await trusted(row.user_id,row.approved_session_id))fail('INVALID_OR_EXPIRED_CODE');
    const expected=await codeFor(secret,row.id,row.user_id);
    if(!equal(expected,ctx.body.code)){
-    await db.prepare("UPDATE identity_pending_signin SET attempts=attempts+1 WHERE id=? AND state='pending' AND attempts<5 AND expires_ms>?").bind(row.id,t).run();
+    await db.prepare("UPDATE identity_pending_signin SET attempts=attempts+1 WHERE id=? AND state='approved' AND attempts<5 AND expires_ms>?").bind(row.id,t).run();
     fail('INVALID_OR_EXPIRED_CODE');
    }
    const user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:row.user_id}]});
    const account=await ctx.context.internalAdapter.findCredentialAccount(row.user_id);
    if(!await verified(user)||!account?.password||!equal(row.password_stamp,await mac(secret,'password-stamp',account.password))||(await policy(row.user_id))?.epoch!==row.policy_epoch||!await anyTrusted(row.user_id))fail('INVALID_OR_EXPIRED_CODE');
-   const result=await db.prepare("UPDATE identity_pending_signin SET state='consumed' WHERE id=? AND token_hash=? AND state='pending' AND attempts<5 AND expires_ms>?").bind(row.id,hash,t).run();
+   const result=await db.prepare("UPDATE identity_pending_signin SET state='consumed' WHERE id=? AND token_hash=? AND state='approved' AND attempts<5 AND expires_ms>? AND approved_session_id=? AND EXISTS(SELECT 1 FROM identity_active_trusted_session a JOIN session s ON s.id=a.session_id AND s.userId=a.user_id WHERE a.session_id=? AND a.user_id=? AND datetime(s.expiresAt)>datetime(?))").bind(row.id,hash,t,row.approved_session_id,row.approved_session_id,row.user_id,new Date(t).toISOString()).run();
    if(result.meta?.changes!==1)fail('INVALID_OR_EXPIRED_CODE');
    permittedUser=row.user_id;permittedEpoch=row.policy_epoch;
    const session=await ctx.context.internalAdapter.createSession(row.user_id,false);
@@ -270,7 +277,7 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,backupSend,pu
   if(pathname==='/api/identity/trusted-device'&&request.method==='GET'){
    const pending=await db.prepare("SELECT 1 AS ok FROM identity_device_enrollment WHERE session_id=? AND user_id=? AND state='sent' AND attempts<5 AND expires_ms>?").bind(sid,uid,now()).first();
    const enrolled=!!await trusted(uid,sid);
-   const signInPending=enrolled&&!!await db.prepare("SELECT 1 AS ok FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>? LIMIT 1").bind(uid,now()).first();
+   const signInPending=enrolled&&!!await db.prepare("SELECT 1 AS ok FROM identity_pending_signin WHERE user_id=? AND state IN ('pending','approved') AND attempts<5 AND expires_ms>? AND (state='pending' OR approved_session_id=?) LIMIT 1").bind(uid,now(),sid).first();
    const pushStatus=enrolled&&push?await push.status({userId:uid,sessionId:sid}):{enabled:false,enrolled:false,vapidPublicKey:''};
    const native=!!await nativeVerified(uid);
    const hasPolicy=!!await policy(uid),hasTrustedDevices=enrolled||!!await anyTrusted(uid);
@@ -280,11 +287,32 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,backupSend,pu
    // Same-origin fetch, no cross-origin JSON or cache exposure.
    if(['cross-site','same-site'].includes(request.headers.get('sec-fetch-site'))||request.headers.get('origin')&&request.headers.get('origin')!==origin)return json({error:'FORBIDDEN'},403);
    if(!await trusted(uid,sid))return json({error:'TRUSTED_DEVICE_REQUIRED'},403);
-   const t=now(),results=await db.prepare("SELECT id,created_ms,expires_ms FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>? ORDER BY created_ms DESC LIMIT 5").bind(uid,t).all();
-   const requests=await Promise.all((results.results??[]).map(async r=>({id:r.id,code:await codeFor(secret,r.id,uid),createdAt:r.created_ms,expiresAt:r.expires_ms})));
+   const t=now(),results=await db.prepare("SELECT id,created_ms,expires_ms,state,approved_session_id,location_country,location_region FROM identity_pending_signin WHERE user_id=? AND state IN ('pending','approved') AND attempts<5 AND expires_ms>? ORDER BY created_ms DESC LIMIT 5").bind(uid,t).all();
+   // Do not return a code by reading an inbox. Only a positive act on the
+   // same previously trusted device may disclose the challenge-bound OTP.
+   const requests=(results.results??[]).map(r=>({id:r.id,state:r.state==='pending'?'pending':r.approved_session_id===sid?'approved':'approved-elsewhere',createdAt:r.created_ms,expiresAt:r.expires_ms,location:{country:r.location_country,region:r.location_region}}));
    return json({requests,serverTime:t});
   }
   if(request.method!=='POST'||!same(request,origin))return json({error:'FORBIDDEN'},403);
+  if(pathname==='/api/identity/sign-in-requests/decision'){
+   if(!await trusted(uid,sid))return json({error:'TRUSTED_DEVICE_REQUIRED'},403);
+   let body;try{body=await readBody(request,256);}catch{return json({error:'INVALID_REQUEST'},400);}
+   if(Object.keys(body).length!==2||typeof body.id!=='string'||!/^[-a-f0-9]{36}$/i.test(body.id)||!['allow','deny'].includes(body.decision))return json({error:'INVALID_REQUEST'},400);
+   const t=now(),stamp=new Date(t).toISOString();
+   const active="EXISTS(SELECT 1 FROM identity_active_trusted_session a JOIN session s ON s.id=a.session_id AND s.userId=a.user_id WHERE a.session_id=? AND a.user_id=? AND datetime(s.expiresAt)>datetime(?))";
+   const currentPolicy="EXISTS(SELECT 1 FROM identity_signin_policy p WHERE p.user_id=identity_pending_signin.user_id AND p.epoch=identity_pending_signin.policy_epoch)";
+   if(body.decision==='deny'){
+    const denied=await db.prepare("UPDATE identity_pending_signin SET state='denied',approved_session_id=NULL,approved_ms=NULL WHERE id=? AND user_id=? AND state IN ('pending','approved') AND attempts<5 AND expires_ms>? AND "+active+" AND "+currentPolicy).bind(body.id,uid,t,sid,uid,stamp).run();
+    return denied.meta?.changes===1?json({ok:true,decision:'deny'}):json({error:'INVALID_OR_EXPIRED_CODE'},400);
+   }
+   // Idempotent only for this exact approving session. A second trusted
+   // device cannot retrieve a different device's approved code.
+   const result=await db.prepare("UPDATE identity_pending_signin SET state='approved',approved_session_id=?,approved_ms=COALESCE(approved_ms,?) WHERE id=? AND user_id=? AND (state='pending' OR (state='approved' AND approved_session_id=?)) AND attempts<5 AND expires_ms>? AND "+active+" AND "+currentPolicy).bind(sid,t,body.id,uid,sid,t,sid,uid,stamp).run();
+   if(result.meta?.changes!==1)return json({error:'INVALID_OR_EXPIRED_CODE'},400);
+   const row=await db.prepare("SELECT id,expires_ms FROM identity_pending_signin WHERE id=? AND user_id=? AND state='approved' AND approved_session_id=? AND attempts<5 AND expires_ms>? AND "+active+" AND "+currentPolicy).bind(body.id,uid,sid,now(),sid,uid,new Date(now()).toISOString()).first();
+   if(!row)return json({error:'INVALID_OR_EXPIRED_CODE'},400);
+   return json({ok:true,decision:'allow',id:row.id,code:await codeFor(secret,row.id,uid),expiresAt:row.expires_ms});
+  }
   if(pathname==='/api/identity/device-subscribe'||pathname==='/api/identity/device-unsubscribe'){
    if(!push||!await trusted(uid,sid))return json({error:'TRUSTED_DEVICE_REQUIRED'},403);
    let payload;try{payload=await readBody(request,4096);}catch{return json({error:'INVALID_REQUEST'},400);}

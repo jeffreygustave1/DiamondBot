@@ -27,16 +27,20 @@ async function open(secret,scope,uid,value){
 async function digest(secret,token){
  const k=await crypto.subtle.importKey('raw',bytes(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);return hex(await crypto.subtle.sign('HMAC',k,bytes(JSON.stringify(['locked-token-v1',token]))));
 }
-function deviceLabel(ua){
- const value=typeof ua==='string'?ua.slice(0,512):'';
- if(/iPad/i.test(value))return 'iPad';if(/iPhone|iPod/i.test(value))return 'iPhone';if(/Android/i.test(value))return 'Android device';
- if(/Windows/i.test(value))return 'Windows device';if(/Macintosh|Mac OS/i.test(value))return 'Mac';if(/CrOS/i.test(value))return 'Chromebook';
- if(/Linux/i.test(value))return 'Linux device';return 'Unknown device';
+export function deviceLabel(ua){
+ const v=typeof ua==='string'?ua.slice(0,512):'';
+ const os=/iPad/i.test(v)?'iPad':/iPhone|iPod/i.test(v)?'iPhone':/Android/i.test(v)?(/Mobile/i.test(v)?'Android phone':'Android device'):/Windows/i.test(v)?'Windows computer':/Macintosh|Mac OS/i.test(v)?'Mac':/CrOS/i.test(v)?'Chromebook':/Linux/i.test(v)?'Linux computer':null;
+ if(!os)return 'Unidentified device';
+ const browser=/Edg(?:A|iOS)?\//i.test(v)?'Edge':/OPR\/|Opera/i.test(v)?'Opera':/Firefox\/|FxiOS\//i.test(v)?'Firefox':/Chrome\/|CriOS\//i.test(v)?'Chrome':/Safari\//i.test(v)?'Safari':null;
+ return browser?os+' · '+browser:os;
 }
-async function bodyOf(request){
+const labelOk=v=>typeof v==='string'&&v.trim().length>0&&v.trim().length<=60&&!/[\x00-\x1f\x7f<>@\u202a-\u202e\u2066-\u2069]/u.test(v);
+async function bodyOf(request,rename=false){
  if(!request.body)throw Error();const len=request.headers.get('content-length');if(len&&(!/^\d+$/.test(len)||Number(len)>1024))throw Error();
  const r=request.body.getReader(),data=new Uint8Array(1024);let n=0;try{for(;;){const {value,done}=await r.read();if(done)break;if(n+value.length>1024){await r.cancel();throw Error();}data.set(value,n);n+=value.length;}}finally{r.releaseLock();}
- const obj=JSON.parse(str(data.slice(0,n)));if(!obj||typeof obj!=='object'||Array.isArray(obj)||Object.keys(obj).length!==2||!opaque(obj.deviceId)||!pwd(obj.currentPassword))throw Error();return obj;
+ const obj=JSON.parse(str(data.slice(0,n)));if(!obj||typeof obj!=='object'||Array.isArray(obj))throw Error();
+ if(rename){if(!labelOk(obj.label)||Object.keys(obj).some(k=>!['label','deviceId'].includes(k))||('deviceId' in obj&&!opaque(obj.deviceId)))throw Error();}
+ else if(Object.keys(obj).length!==2||!opaque(obj.deviceId)||!pwd(obj.currentPassword))throw Error();return obj;
 }
 // For the auth session-status path, recognize a previously issued locked
 // cookie without exposing its token or clearing it. This is informational:
@@ -59,7 +63,7 @@ export async function handleManagedDevices(request,{origin,db,getSession,passwor
  if(!url.pathname.startsWith(PREFIX)||request.headers.has('sec-fetch-site')&&request.headers.get('sec-fetch-site')!=='same-origin')return err('FORBIDDEN',403);
  if(request.method==='GET'){
   if(action!==''||[...url.searchParams.keys()].some(k=>k!=='cursor')||url.searchParams.getAll('cursor').length>1||request.headers.has('origin')&&request.headers.get('origin')!==origin)return err('INVALID_REQUEST',400);
- }else if(request.method!=='POST'||!['/remove','/lock','/unlock'].includes(action)||url.search||request.headers.get('origin')!==origin||request.headers.get('content-type')!=='application/json')return err('FORBIDDEN',403);
+ }else if(request.method!=='POST'||!['/remove','/lock','/unlock','/rename'].includes(action)||url.search||request.headers.get('origin')!==origin||request.headers.get('content-type')!=='application/json')return err('FORBIDDEN',403);
  try{
   const session=await getSession(),uid=session?.user?.id,sid=session?.session?.id,t=now(),stamp=iso(t);
   if(!idOk(uid)||!idOk(sid)||session.session.userId!==uid||!await db.prepare(LIVE).bind(uid,sid,stamp).first()||await db.prepare('SELECT 1 AS ok FROM identity_locked_session WHERE session_id=?').bind(sid).first())return err('SIGN_IN_REQUIRED',401);
@@ -74,12 +78,20 @@ export async function handleManagedDevices(request,{origin,db,getSession,passwor
     try{cursorData=await open(secret,'device-page-v1',uid,cursor);}catch{return err('INVALID_CURSOR');}
     if(!cursorData||!idOk(cursorData.id)||typeof cursorData.createdAt!=='string'||!Number.isFinite(new Date(cursorData.createdAt).getTime()))return err('INVALID_CURSOR');
    }
-   const page=await db.prepare('SELECT s.id,s.createdAt,s.expiresAt,s.userAgent,CASE WHEN tr.session_id IS NULL THEN 0 ELSE 1 END AS trusted,CASE WHEN l.session_id IS NULL THEN 0 ELSE 1 END AS locked FROM session s LEFT JOIN identity_trusted_session tr ON tr.session_id=s.id AND tr.user_id=s.userId LEFT JOIN identity_locked_session l ON l.session_id=s.id AND l.user_id=s.userId WHERE s.userId=? AND datetime(s.expiresAt)>datetime(?)'+(cursorData?' AND (s.createdAt<? OR (s.createdAt=? AND s.id<?))':'')+' ORDER BY s.createdAt DESC,s.id DESC LIMIT 26').bind(uid,stamp,...(cursorData?[cursorData.createdAt,cursorData.createdAt,cursorData.id]:[])).all();
+   const page=await db.prepare('SELECT s.id,s.createdAt,s.expiresAt,s.userAgent,n.label AS saved_label,CASE WHEN tr.session_id IS NULL THEN 0 ELSE 1 END AS trusted,CASE WHEN l.session_id IS NULL THEN 0 ELSE 1 END AS locked FROM session s LEFT JOIN identity_trusted_session tr ON tr.session_id=s.id AND tr.user_id=s.userId LEFT JOIN identity_locked_session l ON l.session_id=s.id AND l.user_id=s.userId LEFT JOIN identity_device_name n ON n.session_id=s.id AND n.user_id=s.userId WHERE s.userId=? AND datetime(s.expiresAt)>datetime(?)'+(cursorData?' AND (s.createdAt<? OR (s.createdAt=? AND s.id<?))':'')+' ORDER BY s.createdAt DESC,s.id DESC LIMIT 26').bind(uid,stamp,...(cursorData?[cursorData.createdAt,cursorData.createdAt,cursorData.id]:[])).all();
    const records=page.results||[],rows=records.slice(0,25),last=rows.at(-1);
-   const devices=await Promise.all(rows.map(async r=>({id:await seal(secret,'device-handle-v1',uid,{sid:r.id}),label:deviceLabel(r.userAgent),current:r.id===sid,trusted:!!r.trusted,locked:!!r.locked,createdAt:iso(r.createdAt),expiresAt:iso(r.expiresAt)})));
-   return json({devices,nextCursor:records.length>25?await seal(secret,'device-page-v1',uid,{id:last.id,createdAt:last.createdAt}):null,managementAvailable,lockAvailable:managementAvailable});
+   const devices=await Promise.all(rows.map(async r=>({id:await seal(secret,'device-handle-v1',uid,{sid:r.id}),label:r.saved_label|| (deviceLabel(r.userAgent)==='Unidentified device'&&r.id===sid?deviceLabel(request.headers.get('user-agent')):deviceLabel(r.userAgent)),current:r.id===sid,trusted:!!r.trusted,locked:!!r.locked,createdAt:iso(r.createdAt),expiresAt:iso(r.expiresAt)})));
+   return json({devices,nextCursor:records.length>25?await seal(secret,'device-page-v1',uid,{id:last.id,createdAt:last.createdAt}):null,managementAvailable,lockAvailable:managementAvailable,renameAvailable:enabled});
   }
   if(!enabled)return err('DEVICES_UNAVAILABLE',503);
+  if(action==='/rename'){
+   let body,target=sid;try{body=await bodyOf(request,true);if(body.deviceId)target=(await open(secret,'device-handle-v1',uid,body.deviceId))?.sid;}catch{return err('INVALID_DEVICE',400);}
+   if(!idOk(target))return err('INVALID_DEVICE');
+   if(target!==sid&&!managementAvailable)return err('TRUSTED_DEVICE_REQUIRED',403);
+   const gate=target===sid?'': ' AND EXISTS('+TRUST+')';
+   const result=await db.prepare('INSERT INTO identity_device_name(session_id,user_id,label) SELECT id,userId,? FROM session WHERE id=? AND userId=? AND datetime(expiresAt)>datetime(?) AND EXISTS('+LIVE+') AND NOT EXISTS(SELECT 1 FROM identity_locked_session WHERE session_id=?)'+gate+' ON CONFLICT(session_id) DO UPDATE SET label=excluded.label WHERE identity_device_name.user_id=excluded.user_id').bind(body.label.trim(),target,uid,stamp,uid,sid,stamp,sid,...(target===sid?[]:[uid,sid,t-60000,stamp])).run();
+   return result.meta?.changes===1?json({ok:true}):err('DEVICE_UNAVAILABLE',409);
+  }
   if(!managementAvailable)return err('TRUSTED_DEVICE_REQUIRED',403);
   let body,target;try{body=await bodyOf(request);target=(await open(secret,'device-handle-v1',uid,body.deviceId))?.sid;}catch{return err('INVALID_DEVICE',400);}
   if(!idOk(target))return err('INVALID_DEVICE');

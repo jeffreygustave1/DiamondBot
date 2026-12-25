@@ -114,14 +114,21 @@ try{
  // authorization code; both must become unusable after the security transaction.
  const clientId="xmc1CgdM5IByyuwAOFKOLPmvH6eBiyhc",redirectUri="https://diamondsite.pages.dev/?diamond_auth_callback=1",verifier=randomBytes(32).toString("base64url");
  const authorizationPath="/api/auth/oauth2/authorize?"+new URLSearchParams({response_type:"code",client_id:clientId,redirect_uri:redirectUri,scope:"openid profile",state:"account-fixture-state",nonce:"account-fixture-nonce",code_challenge:b64(sha(verifier)),code_challenge_method:"S256"});
- async function issueCode(cookie){
-  const response=await worker.fetch(new Request(identity+authorizationPath,{headers:{cookie,accept:"application/json"}}),env);
+ async function issueCode(cookie,path=authorizationPath){
+  const response=await worker.fetch(new Request(identity+path,{headers:{cookie,accept:"application/json"}}),env);
   const body=await response.clone().json().catch(()=>null),location=response.headers.get("location")||body?.url||body?.data?.url,where=new URL(location,identity);
   if(where.pathname!=="/consent")return where.searchParams.get("code");
   const keys=new Set(["sig","ba_param",...where.searchParams.getAll("ba_param")]);
   const query=new URLSearchParams([...where.searchParams].filter(([key])=>keys.has(key))).toString();
   return new URL((await call("/api/auth/oauth2/consent",{cookie,origin:identity,body:{accept:true,oauth_query:query}})).data.url).searchParams.get("code");
  }
+ // A relying app may clear its own session while the trusted issuer session
+ // stays valid. A new PKCE/state request must resume without a code prompt.
+ const reconnectVerifier=randomBytes(32).toString("base64url");
+ const reconnectPath="/api/auth/oauth2/authorize?"+new URLSearchParams({response_type:"code",client_id:clientId,redirect_uri:redirectUri,scope:"openid profile",state:"reconnect-fresh-state",nonce:"reconnect-fresh-nonce",code_challenge:b64(sha(reconnectVerifier)),code_challenge_method:"S256"});
+ const priorMail=mailDeliveries,priorPush=deliveries;
+ assert.ok(await issueCode(c,reconnectPath),"Existing verified issuer session must complete new RP authorization");
+ assert.equal(mailDeliveries,priorMail);assert.equal(deliveries,priorPush);
  const tokenCode=await issueCode(c),pendingCode=await issueCode(c);
  const redeem=code=>worker.fetch(new Request(identity+"/api/auth/oauth2/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({grant_type:"authorization_code",client_id:clientId,redirect_uri:redirectUri,code,code_verifier:verifier})}),env);
  const tokenResponse=await redeem(tokenCode);assert.equal(tokenResponse.status,200);const tokens=await tokenResponse.json();
@@ -138,6 +145,7 @@ try{
  assert.deepEqual((await post("password/confirm",a,{...payload,assertion:makeAssertion(start.options,{counter:4})})).data,{ok:true,sessionsRevoked:true});
  await post("password/confirm",a,{...payload,assertion:makeAssertion(start.options,{counter:4})},400);
  await get("settings",c,401);await get("settings",a);
+ assert.equal(await issueCode(c,reconnectPath),null,"Revoked issuer session must not issue a new authorization code");
  assert.notEqual((await checkInfo()).status,200);assert.notEqual((await redeem(pendingCode)).status,200);
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM oauthAccessToken WHERE userId=? AND revoked IS NULL").get(uid).n,0);
 
@@ -168,7 +176,8 @@ try{
  assert.equal((await get("settings",l)).data.password.proof,"security-mail");
  await post("devices/revoke",l,{deviceId:current.id},409);
  const pending=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password}});
- const signInCode=(await call("/api/identity/sign-in-requests",{cookie:l,origin:identity})).data.requests[0].code;
+ const signInCodeRequest=(await call("/api/identity/sign-in-requests",{cookie:l,origin:identity})).data.requests[0];
+ const signInCode=(await call("/api/identity/sign-in-requests/decision",{cookie:l,origin:identity,body:{id:signInCodeRequest.id,decision:"allow"}})).data.code;
  const l2=(await call("/api/identity/sign-in/confirm",{cookie:pending.cookie,origin:identity,body:{code:signInCode,trustThisDevice:true}})).cookie;
  await call("/api/identity/trusted-device/enroll/request",{cookie:l2,origin:identity,body:{},expected:403});
  sqlite.prepare("UPDATE identity_trusted_session SET created_ms=created_ms-120000 WHERE user_id=?").run(luid);
@@ -180,7 +189,7 @@ try{
  const aCodes=(await call("/api/identity/sign-in-requests",{cookie:l,origin:identity})).data.requests;
  const bCodes=(await call("/api/identity/sign-in-requests",{cookie:l2,origin:identity})).data.requests;
  assert.deepEqual(aCodes,bCodes);assert.equal(aCodes.length,1);
- const legacyC=await call("/api/identity/sign-in/confirm",{cookie:pendingC.cookie,origin:identity,body:{code:aCodes[0].code}});
+ const legacyC=await call("/api/identity/sign-in/confirm",{cookie:pendingC.cookie,origin:identity,body:{code:(await call("/api/identity/sign-in-requests/decision",{cookie:l,origin:identity,body:{id:aCodes[0].id,decision:"allow"}})).data.code}});
  assert.deepEqual(legacyC.data,{ok:true});
  const cState=(await call("/api/identity/trusted-device",{cookie:legacyC.cookie,origin:identity})).data;
  assert.equal(cState.enrolled,false);assert.equal(cState.enrollmentMethod,"existing-trusted");assert.equal(cState.hasTrustedDevices,true);
@@ -225,7 +234,8 @@ try{
  await get("settings",l2,401);await get("settings",l);await post("password/confirm",l,{...legacyChange,code:inbox[0].code},400);
  await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password},expected:401});
  const legacyNew=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyfixture@Diamond.com",password:nextLegacy}});
- const legacyNewCode=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:l})).data.requests[0].code;
+ const legacyNewCodeRequest=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:l})).data.requests[0];
+ const legacyNewCode=(await call("/api/identity/sign-in-requests/decision",{origin:identity,cookie:l,body:{id:legacyNewCodeRequest.id,decision:"allow"}})).data.code;
  const legacyFresh=await call("/api/identity/sign-in/confirm",{origin:identity,cookie:legacyNew.cookie,body:{code:legacyNewCode}});
  assert.equal((await get("settings",legacyFresh.cookie)).data.account.backupEmailVerified,true);
  // Disable rollout fails closed without leaking state.

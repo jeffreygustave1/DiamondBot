@@ -128,7 +128,8 @@ try{
  // Standard trusted device login start accepts alias, requires normal internal Mail sign-in code.
  const pending=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"first@example.net",password}});
  assert.equal(pending.data.challengeRequired,true);
- const signInCode=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:b})).data.requests[0].code;
+ const signInCodeRequest=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:b})).data.requests[0];
+ const signInCode=(await call("/api/identity/sign-in-requests/decision",{origin:identity,cookie:b,body:{id:signInCodeRequest.id,decision:"allow"}})).data.code;
  const trustedLogin=await call("/api/identity/sign-in/confirm",{origin:identity,cookie:pending.cookie,body:{code:signInCode}});
  assert.equal((await call("/api/auth/get-session",{cookie:trustedLogin.cookie,origin:identity})).data.user.id,native.id);
  const backup="/api/identity/sign-in/backup/";
@@ -191,7 +192,8 @@ try{
  await post(l,"/confirm",{challengeId:legacyStart.challengeId,code:legacyCode});
  assert.equal(sqlite.prepare("SELECT email FROM user WHERE id=?").get(luid).email,"legacyprimary@example.net");
  const legacyPending=await call("/api/identity/sign-in/start",{origin:identity,body:{identifier:"legacyalias@example.net",password}});
- const legacySignInCode=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:l})).data.requests[0].code;
+ const legacySignInCodeRequest=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:l})).data.requests[0];
+ const legacySignInCode=(await call("/api/identity/sign-in-requests/decision",{origin:identity,cookie:l,body:{id:legacySignInCodeRequest.id,decision:"allow"}})).data.code;
  const legacyLogin=await call("/api/identity/sign-in/confirm",{origin:identity,cookie:legacyPending.cookie,body:{code:legacySignInCode}});
  assert.equal((await call("/api/auth/get-session",{cookie:legacyLogin.cookie,origin:identity})).data.user.id,luid);
  const legacyTrustBefore=trustRows(luid);

@@ -136,7 +136,7 @@ try{
  await call('/api/identity/sign-in-requests',{origin:identity,cookie:nativeC.cookie,expected:401});
  const aRequests=(await call('/api/identity/sign-in-requests',{origin:identity,cookie:bob.cookie})).data.requests,bRequests=(await call('/api/identity/sign-in-requests',{origin:identity,cookie:nativeB.cookie})).data.requests;
  assert.deepEqual(aRequests,bRequests);assert.equal(aRequests.length,1);
- const nativeCSigned=await call('/api/identity/sign-in/confirm',{origin:identity,cookie:nativeC.cookie,body:{code:aRequests[0].code,trustThisDevice:true}});
+ const nativeCSigned=await call('/api/identity/sign-in/confirm',{origin:identity,cookie:nativeC.cookie,body:{code:(await call("/api/identity/sign-in-requests/decision",{cookie:bob.cookie,origin:identity,body:{id:aRequests[0].id,decision:"allow"}})).data.code,trustThisDevice:true}});
  assert.deepEqual(nativeCSigned.data,{ok:true,enrolled:true});
  for(let i=0;i<7;i++)assert.deepEqual((await trustViaQr()).data,{ok:true,enrolled:true});
  const ownerTrusted=()=>sqlite.prepare('SELECT COUNT(*) AS n FROM identity_trusted_session WHERE user_id=?').get(bob.uid).n;
@@ -145,7 +145,8 @@ try{
  assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:capped.cookie})).data.user.id,bob.uid);
  await call('/api/identity/sign-in-requests',{origin:identity,cookie:capped.cookie,expected:403});
  const cappedMail=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'qr-bob@Diamond.com',password}});
- const cappedCode=(await call('/api/identity/sign-in-requests',{origin:identity,cookie:bob.cookie})).data.requests[0].code;
+ const cappedCodeRequest=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:bob.cookie})).data.requests[0];
+ const cappedCode=(await call("/api/identity/sign-in-requests/decision",{origin:identity,cookie:bob.cookie,body:{id:cappedCodeRequest.id,decision:"allow"}})).data.code;
  const cappedSigned=await call('/api/identity/sign-in/confirm',{origin:identity,cookie:cappedMail.cookie,body:{code:cappedCode,trustThisDevice:true}});
  assert.deepEqual(cappedSigned.data,{ok:true,enrolled:false,trustLimitReached:true});
  assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:cappedSigned.cookie})).data.user.id,bob.uid);
@@ -165,7 +166,7 @@ try{
  assert.ok(listed.devices.some(d=>!d.trusted));assert.ok(listed.devices.some(d=>d.trusted&&d.current));assert.equal(listed.nextCursor,null);
  const bSelf=(await listing(nativeB.cookie)).data.devices.find(d=>d.current);
  const aSelf=listed.devices.find(d=>d.current);
- assert.ok(bSelf.trusted&&!bSelf.locked);assert.equal(bSelf.label,'Windows device');assert.ok(!JSON.stringify(listed).includes(bob.uid));assert.ok(!JSON.stringify(listed).includes('192.0.2.66'));
+ assert.ok(bSelf.trusted&&!bSelf.locked);assert.equal(bSelf.label,'Windows computer');assert.ok(!JSON.stringify(listed).includes(bob.uid));assert.ok(!JSON.stringify(listed).includes('192.0.2.66'));
  const doDevice=(action,deviceId,currentPassword=password,cookie=bob.cookie,expected=200)=>call(managed+'/'+action,{origin:identity,cookie,body:{deviceId,currentPassword},expected});
  await doDevice('lock',aSelf.id,password,bob.cookie,409);
  await doDevice('lock',bSelf.id,password,capped.cookie,403);
@@ -196,7 +197,8 @@ try{
  const bOpt=(await q('approve/options',{cookie:nativeB.cookie,body:pendingQrFields})).data.options;
  await q('approve/confirm',{cookie:nativeB.cookie,body:{...pendingQrFields,credential:bob.k.assertion(bOpt,{counter:counter++})}});
  const pendingMail=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'qr-bob@Diamond.com',password}});
- const pendingMailCode=(await call('/api/identity/sign-in-requests',{origin:identity,cookie:nativeB.cookie})).data.requests[0].code;
+ const pendingMailCodeRequest=(await call("/api/identity/sign-in-requests",{origin:identity,cookie:nativeB.cookie})).data.requests[0];
+ const pendingMailCode=(await call("/api/identity/sign-in-requests/decision",{origin:identity,cookie:nativeB.cookie,body:{id:pendingMailCodeRequest.id,decision:"allow"}})).data.code;
  const trustBefore=ownerTrusted();
  assert.deepEqual((await doDevice('lock',bSelf.id)).data,{ok:true});
  assert.equal(ownerTrusted(),trustBefore);

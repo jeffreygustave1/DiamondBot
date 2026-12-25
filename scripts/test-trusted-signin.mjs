@@ -44,8 +44,10 @@ try{
   assert.equal(String(input),'https://api.brevo.com/v3/smtp/email');
   assert.equal(init.redirect,'manual');const data=JSON.parse(init.body),email=data.to[0].email;assert.match(email,/@example.invalid$/);codes.set(email,/(?:verification|backup sign-in) code is (\d{6})\./.exec(data.textContent)[1]);return Response.json({messageId:'synthetic-only'},{status:201});
  };
- const call=async(path,{cookie='',body,expected=200,headers={}}={})=>{
-  const r=await worker.fetch(new Request(origin+path,{method:body===undefined?'GET':'POST',headers:{origin,cookie,'cf-connecting-ip':'192.0.2.20',...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})}),env,{waitUntil(task){queued.push(task);}});
+ const call=async(path,{cookie='',body,expected=200,headers={},cf}={})=>{
+  const request=new Request(origin+path,{method:body===undefined?'GET':'POST',headers:{origin,cookie,'cf-connecting-ip':'192.0.2.20',...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
+  if(cf)Object.defineProperty(request,"cf",{value:cf});
+  const r=await worker.fetch(request,env,{waitUntil(task){queued.push(task);}});
   await Promise.all(queued.splice(0));
   const text=await r.text();assert.equal(r.status,expected,path+': '+text.slice(0,300));let data;try{data=JSON.parse(text)}catch{data=text}
   return {data,cookies:r.headers.getSetCookie(),cookie:r.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')};
@@ -125,7 +127,7 @@ try{
   }
  }
  await call('/api/identity/sign-in/start',{body:{identifier:alice.name+"@Diamond.com",password:'wrong password'},expected:401});
- const pending=await call('/api/identity/sign-in/start',{body:{identifier:alice.name+'@Diamond.com',password}});
+ const pending=await call('/api/identity/sign-in/start',{cf:{country:'US',region:'Texas',city:'Private city',latitude:'29.00',longitude:'-95.00'},headers:{'x-diamond-location':'Forged'},body:{identifier:alice.name+'@Diamond.com',password}});
  assert.equal(pushCalls,1);
  assert.equal(pending.data.challengeRequired,true);assert.ok(!pending.data.token);
  assert.match(pending.cookies.join('; '),/__Host-diamond-pending-signin=[a-f0-9]+.*HttpOnly/i);
@@ -138,7 +140,19 @@ try{
  await call('/api/identity/sign-in-requests',{cookie:alice.cookie,headers:{'sec-fetch-site':'same-site'},expected:403});
  await call('/api/identity/sign-in/confirm',{cookie:pending.cookie,body:{code:'000000'},headers:{origin:'https://evil.invalid'},expected:403});
  const requests=(await call('/api/identity/sign-in-requests',{cookie:alice.cookie})).data.requests;
- assert.equal(requests.length,1);const code=requests[0].code;assert.match(code,/^\d{6}$/);
+ assert.equal(requests.length,1);assert.equal(requests[0].state,'pending');assert.equal('code' in requests[0],false);
+ assert.deepEqual(requests[0].location,{country:'US',region:'Texas'});
+ assert.doesNotMatch(JSON.stringify(requests),/Private city|29\.00|Forged/);
+ const requestId=requests[0].id,decisionPath='/api/identity/sign-in-requests/decision';
+ await call(decisionPath,{cookie:pending.cookie,body:{id:requestId,decision:'allow'},expected:401});
+ await call(decisionPath,{cookie:bob.cookie,body:{id:requestId,decision:'deny'},expected:403});
+ await call(decisionPath,{cookie:alice.cookie,headers:{origin:'https://evil.invalid'},body:{id:requestId,decision:'allow'},expected:403});
+ await call(decisionPath,{cookie:alice.cookie,body:{id:requestId,decision:'allow',code:'000000'},expected:400});
+ const allow=await call(decisionPath,{cookie:alice.cookie,body:{id:requestId,decision:'allow'}});
+ const code=allow.data.code;assert.match(code,/^\d{6}$/);assert.equal(allow.data.id,requestId);assert.equal(allow.cookie,'');
+ const approvedRequests=(await call('/api/identity/sign-in-requests',{cookie:alice.cookie})).data.requests;
+ assert.equal(approvedRequests[0].state,'approved');assert.equal('code' in approvedRequests[0],false);
+ assert.equal((await call(decisionPath,{cookie:alice.cookie,body:{id:requestId,decision:'allow'}})).data.code,code);
  await call('/api/identity/sign-in/confirm',{body:{code},expected:400});
  await call('/api/identity/sign-in/confirm',{cookie:pending.cookie,body:{code:code==='000000'?'000001':'000000'},expected:400});
  const done=await call('/api/identity/sign-in/confirm',{cookie:pending.cookie,body:{code}});
@@ -169,6 +183,26 @@ try{
  await call('/api/identity/sign-in-requests',{cookie:done.cookie,expected:403});
  await call('/api/identity/sign-in/confirm',{cookie:pending.cookie,body:{code},expected:400});
  assert.equal((await call('/api/identity/sign-in-requests',{cookie:alice.cookie})).data.requests.length,0);
+ const pendingD=await call('/api/identity/sign-in/start',{body:{identifier:alice.name+'@Diamond.com',password}});
+ const pendingE=await call('/api/identity/sign-in/start',{body:{identifier:alice.name+'@Diamond.com',password}});
+ const queue=(await call('/api/identity/sign-in-requests',{cookie:alice.cookie})).data.requests;
+ assert.equal(queue.length,2);assert.ok(queue.every(r=>r.state==='pending'&&(!('code' in r))));
+ // Associate precisely by pending cookie: the pair cannot share a challenge or code.
+ const rows=sqlite.prepare("SELECT id,token_hash FROM identity_pending_signin WHERE user_id=? AND state='pending'").all(alice.userId);
+ const hmacKey=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.DIAMOND_TRUSTED_SIGNIN_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const hash=async cookie=>Buffer.from(await crypto.subtle.sign('HMAC',hmacKey,new TextEncoder().encode(JSON.stringify(['pending-token',cookie.split('=')[1]])))).toString('hex');
+ const dHash=await hash(pendingD.cookie),eHash=await hash(pendingE.cookie);
+ const dId=rows.find(r=>r.token_hash===dHash)?.id,eId=rows.find(r=>r.token_hash===eHash)?.id;
+ assert.ok(dId&&eId&&dId!==eId);
+ const dCode=(await call(decisionPath,{cookie:alice.cookie,body:{id:dId,decision:'allow'}})).data.code;
+ assert.deepEqual((await call(decisionPath,{cookie:alice.cookie,body:{id:dId,decision:'deny'}})).data,{ok:true,decision:'deny'});
+ await call(decisionPath,{cookie:alice.cookie,body:{id:dId,decision:'allow'},expected:400});
+ await call('/api/identity/sign-in/confirm',{cookie:pendingD.cookie,body:{code:dCode},expected:400});
+ const remain=(await call('/api/identity/sign-in-requests',{cookie:alice.cookie})).data.requests;
+ assert.deepEqual(remain.map(r=>r.id),[eId]);
+ await call(decisionPath,{cookie:alice.cookie,body:{id:eId,decision:'deny'}});
+ sqlite.exec('DELETE FROM identity_signin_budget');
+ 
  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM identity_session_grant').get().n,0);
  // Direct DB-level insert cannot race the auth hook after opt-in.
  assert.throws(()=>sqlite.prepare('INSERT INTO session(id,userId,expiresAt,token,createdAt,updatedAt) VALUES(?,?,?,?,?,?)').run('forged',alice.userId,new Date(Date.now()+60000).toISOString(),'forged',new Date().toISOString(),new Date().toISOString()),/trusted device proof required/);

@@ -130,7 +130,7 @@ try{
  // Returning Mail OTP remains the existing policy.
  const pending=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'legacy-owner@Diamond.com',password}});
  const codeRequest=(await call('/api/identity/sign-in-requests',{origin:identity,cookie})).data.requests[0];
- const ordinary=await call('/api/identity/sign-in/confirm',{origin:identity,cookie:pending.cookie,body:{code:codeRequest.code}});
+ const ordinary=await call('/api/identity/sign-in/confirm',{origin:identity,cookie:pending.cookie,body:{code:(await call("/api/identity/sign-in-requests/decision",{origin:identity,cookie:cookie,body:{id:codeRequest.id,decision:"allow"}})).data.code}});
  assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:ordinary.cookie})).data.user.id,uid);
  // Revocation prevents an already approved request from redeeming.
  const stale=await q('start',{body:{}});
