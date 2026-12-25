@@ -135,14 +135,14 @@ export function createTrustedSigninPush({db,enabled=false,vapidPrivateJwk,vapidS
    return {ok:true,enrolled:false};
   }catch{return inactiveResult();}
  }
- async function notify({userId}={}){
+ async function notify({userId,challengeId}={}){
   const v=await config;
-  if(!v||!posID(userId))return {accepted:0,attempted:0};
+  if(!v||!posID(userId)||challengeId!==undefined&&!posID(challengeId))return {accepted:0,attempted:0};
   const t=now(),day=dayOf(t);
   try{
    // Reserve only for a fresh pending challenge, and never retry the same challenge.
    // At most 5 dispatches per account/day, >=60s spacing, <=100 globally/day, max 3 endpoints.
-   const r=await db.prepare("INSERT OR IGNORE INTO identity_push_dispatch(challenge_id,user_id,day,created_ms) SELECT id,user_id,?,? FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>? AND created_ms>=? AND created_ms<=? AND EXISTS(SELECT 1 FROM identity_trusted_push p "+ACTIVE+" WHERE p.user_id=? AND p.vapid_public_key=? AND "+LIVE+") AND (SELECT COUNT(*) FROM identity_push_dispatch WHERE day=?)<100 AND (SELECT COUNT(*) FROM identity_push_dispatch WHERE user_id=? AND day=?)<5 AND NOT EXISTS(SELECT 1 FROM identity_push_dispatch WHERE user_id=? AND day>=? AND created_ms>?) ORDER BY created_ms DESC,id DESC LIMIT 1").bind(day,t,userId,t,t-60000,t,userId,v.publicKey,iso(t),t,day,userId,day,userId,dayOf(t-60000),t-60000).run();
+   const r=await db.prepare("INSERT OR IGNORE INTO identity_push_dispatch(challenge_id,user_id,day,created_ms) SELECT id,user_id,?,? FROM identity_pending_signin WHERE user_id=? AND (? IS NULL OR id=?) AND state='pending' AND attempts<5 AND expires_ms>? AND created_ms>=? AND created_ms<=? AND EXISTS(SELECT 1 FROM identity_trusted_push p "+ACTIVE+" WHERE p.user_id=? AND p.vapid_public_key=? AND "+LIVE+") AND (SELECT COUNT(*) FROM identity_push_dispatch WHERE day=?)<100 AND (SELECT COUNT(*) FROM identity_push_dispatch WHERE user_id=? AND day=?)<5 AND NOT EXISTS(SELECT 1 FROM identity_push_dispatch WHERE user_id=? AND day>=? AND created_ms>?) ORDER BY created_ms DESC,id DESC LIMIT 1").bind(day,t,userId,challengeId??null,challengeId??null,t,t-60000,t,userId,v.publicKey,iso(t),t,day,userId,day,userId,dayOf(t-60000),t-60000).run();
    if(r.meta?.changes!==1)return {accepted:0,attempted:0};
    const rows=(await db.prepare("SELECT p.* FROM identity_trusted_push p "+ACTIVE+" WHERE p.user_id=? AND p.vapid_public_key=? AND "+LIVE+" ORDER BY p.updated_ms DESC LIMIT 3").bind(userId,v.publicKey,iso(t),t).all()).results||[];
    let attempted=0,accepted=0;

@@ -6,6 +6,7 @@ import { handleSiteRoutes } from './sites';
 import { handleWidgetRoutes } from './widget';
 import { handleLoungeRoutes } from './lounge';
 import { getWatchCatalog } from './watch-catalog';
+import { createTrustedSigninPush } from './identity-trusted-push.mjs';
 import { createTrustedSignIn } from './identity-trusted-signin.mjs';
 import { claimLegacyId } from './identity-claim.mjs';
 import { createBrevoVerificationSender, handleEmailVerification } from './identity-email-verification.mjs';
@@ -21,6 +22,10 @@ interface Env {
   DIAMOND_OTP_SECRET?: string;
   DIAMOND_TRUSTED_SIGNIN_ENABLED?: string;
   DIAMOND_TRUSTED_SIGNIN_SECRET?: string;
+  // Explicitly opt-in; never expose the VAPID private JWK to clients.
+  DIAMOND_TRUSTED_PUSH_ENABLED?: string;
+  DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK?: string;
+  DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT?: string;
   // Configure a dedicated Workers Rate Limiting binding before opt-in rollout.
   DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?: { limit(input:{key:string}):Promise<{success:boolean}> };
   BREVO_API_KEY?: string;
@@ -268,7 +273,12 @@ export default {
       const limited=await env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER.limit({key:ip});
       if(!limited.success) return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
-    const trustedSignin = createTrustedSignIn({db:env.DB,origin:env.APP_ORIGIN,
+    const trustedPush = createTrustedSigninPush({db:env.DB,
+      enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1' && env.DIAMOND_TRUSTED_PUSH_ENABLED==='1',
+      vapidPrivateJwk:env.DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK,
+      vapidSubject:env.DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT,
+    });
+    const trustedSignin = createTrustedSignIn({push:trustedPush,queue:typeof ctx?.waitUntil==='function' ? (task:Promise<unknown>)=>ctx.waitUntil(task) : undefined,db:env.DB,origin:env.APP_ORIGIN,
       enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1',secret:env.DIAMOND_TRUSTED_SIGNIN_SECRET,
       send:env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1' ? createBrevoVerificationSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}) : null,
     });

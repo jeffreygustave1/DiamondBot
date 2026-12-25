@@ -36,6 +36,9 @@ jobs:
       - name: Test legacy account completion and email challenge boundaries
         run: node --experimental-sqlite --test scripts/test-legacy-id-claim.mjs scripts/test-identity-email-verification.mjs scripts/test-identity-verified-recovery.mjs
 
+      - name: Exercise staged trusted sign-in, recovery and generic push
+        run: node --experimental-sqlite scripts/test-trusted-signin.mjs && node --experimental-sqlite --test scripts/test-identity-trusted-push.mjs
+
       - name: Apply database migrations to an isolated local D1 database
         run: npx wrangler d1 migrations apply diamond-bot-db --local --config worker/wrangler.toml --persist-to /tmp/diamondbot-d1 --force
 

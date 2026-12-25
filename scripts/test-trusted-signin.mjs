@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {randomBytes,createHash} from 'node:crypto';
+import {randomBytes,createHash,createECDH,hkdfSync,createDecipheriv} from 'node:crypto';
 import {mkdtemp,readFile,writeFile,readdir,rm,symlink,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -22,12 +22,31 @@ try{
  const {default:worker}=await import(bundle);
  sqlite=new DatabaseSync(join(dir,'identity.sqlite'));sqlite.exec('PRAGMA foreign_keys=ON');
  for(const file of (await readdir(join(root,'worker/migrations'))).filter(x=>x.endsWith('.sql')).sort())sqlite.exec(await readFile(join(root,'worker/migrations',file),'utf8'));
- const env={DB:wrap(sqlite),APP_ORIGIN:origin,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid'};
+ const vapid=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+ const privateJwk=await crypto.subtle.exportKey('jwk',vapid.privateKey);
+ const ecdh=createECDH('prime256v1'),browserPublic=ecdh.generateKeys(),browserAuth=randomBytes(16);
+ const endpoint='https://web.push.apple.com/SYNTHETIC-ONLY-TRUSTED';
+ const subscription={endpoint,expirationTime:null,keys:{p256dh:browserPublic.toString('base64url'),auth:browserAuth.toString('base64url')}};
+ let pushCalls=0;const queued=[];
+ const env={DB:wrap(sqlite),APP_ORIGIN:origin,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(privateJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:origin,DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid'};
  globalThis.fetch=async(input,init)=>{
-  assert.equal(String(input),'https://api.brevo.com/v3/smtp/email');const data=JSON.parse(init.body),email=data.to[0].email;assert.match(email,/@example.invalid$/);codes.set(email,/verification code is (\d{6})\./.exec(data.textContent)[1]);return Response.json({messageId:'synthetic-only'},{status:201});
+  if(String(input)===endpoint){
+   pushCalls++;assert.equal(init.method,'POST');assert.equal(init.redirect,'manual');assert.equal(init.credentials,'omit');
+   const payload=Buffer.from(init.body),salt=payload.subarray(0,16),server=payload.subarray(21,86),cipher=payload.subarray(86);
+   const ikm=hkdfSync('sha256',ecdh.computeSecret(server),browserAuth,Buffer.concat([Buffer.from('WebPush: info\0'),browserPublic,server]),32);
+   const key=hkdfSync('sha256',ikm,salt,Buffer.from('Content-Encoding: aes128gcm\0'),16);
+   const nonce=hkdfSync('sha256',ikm,salt,Buffer.from('Content-Encoding: nonce\0'),12);
+   const d=createDecipheriv('aes-128-gcm',key,nonce);d.setAuthTag(cipher.subarray(-16));
+   const plain=Buffer.concat([d.update(cipher.subarray(0,-16)),d.final()]);
+   assert.equal(plain.at(-1),2);assert.equal(plain.subarray(0,-1).toString(),'DIAMOND sign-in request. Open Cloud to review');
+   return new Response(null,{status:201});
+  }
+  assert.equal(String(input),'https://api.brevo.com/v3/smtp/email');
+  assert.equal(init.redirect,'manual');const data=JSON.parse(init.body),email=data.to[0].email;assert.match(email,/@example.invalid$/);codes.set(email,/verification code is (\d{6})\./.exec(data.textContent)[1]);return Response.json({messageId:'synthetic-only'},{status:201});
  };
  const call=async(path,{cookie='',body,expected=200,headers={}}={})=>{
-  const r=await worker.fetch(new Request(origin+path,{method:body===undefined?'GET':'POST',headers:{origin,cookie,'cf-connecting-ip':'192.0.2.20',...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})}),env);
+  const r=await worker.fetch(new Request(origin+path,{method:body===undefined?'GET':'POST',headers:{origin,cookie,'cf-connecting-ip':'192.0.2.20',...(body===undefined?{}:{'content-type':'application/json'}),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})}),env,{waitUntil(task){queued.push(task);}});
+  await Promise.all(queued.splice(0));
   const text=await r.text();assert.equal(r.status,expected,path+': '+text.slice(0,300));let data;try{data=JSON.parse(text)}catch{data=text}
   return {data,cookies:r.headers.getSetCookie(),cookie:r.headers.getSetCookie().map(c=>c.split(';')[0]).join('; ')};
  };
@@ -71,12 +90,22 @@ try{
  await call('/api/identity/trusted-device/enroll/confirm',{cookie:old,body:{code:enroll},expected:400});
  await call('/api/identity/trusted-device/enroll/confirm',{cookie:alice.cookie,body:{code:enroll}});
  assert.equal((await call('/api/identity/trusted-device',{cookie:alice.cookie})).data.enrolled,true);
+ const pushStatus=(await call('/api/identity/trusted-device',{cookie:alice.cookie})).data.push;
+ assert.equal(pushStatus.enabled,true);assert.equal(pushStatus.enrolled,false);assert.ok(pushStatus.vapidPublicKey);assert.ok(!JSON.stringify(pushStatus).includes(privateJwk.d));
+ await call('/api/identity/device-subscribe',{cookie:bob.cookie,body:subscription,expected:403});
+ await call('/api/identity/device-subscribe',{cookie:alice.cookie,body:{...subscription,userId:bob.userId},expected:400});
+ await call('/api/identity/device-subscribe',{cookie:alice.cookie,body:{...subscription,endpoint:'https://127.0.0.1/steal'},expected:400});
+ await call('/api/identity/device-subscribe',{cookie:alice.cookie,body:subscription,headers:{origin:'https://evil.invalid'},expected:403});
+ assert.equal((await call('/api/identity/device-subscribe',{cookie:alice.cookie,body:subscription})).data.enrolled,true);
+ assert.equal((await call('/api/identity/trusted-device',{cookie:alice.cookie})).data.push.enrolled,true);
+ assert.equal(pushCalls,0);
  const oldSession=await call('/api/auth/get-session?disableCookieCache=true',{cookie:old});
  assert.equal(oldSession.data,null);
  await call('/api/auth/sign-in/username',{body:{username:alice.name,password},expected:403});
  await call('/api/auth/sign-in/email',{body:{email:alice.email,password},expected:403});
  await call('/api/identity/sign-in/start',{body:{identifier:alice.name,password:'wrong password'},expected:401});
  const pending=await call('/api/identity/sign-in/start',{body:{identifier:alice.name+'@Diamond.com',password}});
+ assert.equal(pushCalls,1);
  assert.equal(pending.data.challengeRequired,true);assert.ok(!pending.data.token);
  assert.match(pending.cookies.join('; '),/__Host-diamond-pending-signin=[a-f0-9]+.*HttpOnly/i);
  assert.match(pending.cookies.join('; '),/Secure/i);
@@ -134,6 +163,11 @@ try{
  assert.equal(restored.data.user.id,alice.userId);assert.equal((await call('/api/identity/trusted-device',{cookie:replacement.cookie})).data.enrolled,true);
  assert.equal((await call('/api/auth/get-session?disableCookieCache=true',{cookie:done.cookie})).data,null);
  assert.equal((await call('/api/auth/get-session?disableCookieCache=true',{cookie:alice.cookie})).data,null);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM identity_trusted_push').get().n,0);
+ assert.equal((await call('/api/identity/device-subscribe',{cookie:replacement.cookie,body:subscription})).data.enrolled,true);
+ assert.equal((await call('/api/identity/device-unsubscribe',{cookie:replacement.cookie,body:{}})).data.enrolled,false);
+ assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM identity_trusted_push').get().n,0);
+ assert.equal(pushCalls,1);
  await call('/api/identity/trusted-device/recovery/confirm',{cookie:recovery.cookie,body:{code:recoveryCode},expected:400});
  await call('/api/identity/trusted-device/recovery/complete',{cookie:recovery.cookie,body:{},expected:400});
  assert.equal(sqlite.prepare('SELECT epoch FROM identity_signin_policy WHERE user_id=?').get(alice.userId).epoch,1);
@@ -155,6 +189,6 @@ try{
  env.DIAMOND_TRUSTED_SIGNIN_ENABLED='0';
  assert.equal((await call('/api/identity/sign-in-capability')).data.trustedSignInEnabled,false);
  env.DIAMOND_TRUSTED_SIGNIN_ENABLED='1';
- console.log('PASS: real Better Auth signup + backup verify + independent device enrollment + pending login + trusted-only code + fresh session + no bearer + revocation + replay protection.');
+ console.log('PASS: generic encrypted push from genuine trusted session, real Better Auth signup + backup verify + independent device enrollment + pending login + trusted-only code + fresh session + no bearer + revocation + replay protection.');
 }finally{globalThis.fetch=nativeFetch;sqlite?.close();await rm(dir,{recursive:true,force:true});}
 

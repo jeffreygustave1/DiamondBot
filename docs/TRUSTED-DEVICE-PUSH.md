@@ -13,7 +13,7 @@ service. Notification permission, trusted-device enrollment and browser support 
   0018. Session/trusted-session deletion cascades to subscription deletion. Do not apply it
   against unverified production infrastructure.
 - Initialize server-only `createTrustedSigninPush({db, enabled, vapidPrivateJwk, vapidSubject})`
-  from explicitly configured Worker environment. `enabled` must be boolean `true` (not a
+  from explicitly configured Worker environment. Private Worker secrets `DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK` and `DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT`, plus explicit `DIAMOND_TRUSTED_PUSH_ENABLED=1`, are required. Defaults remain disabled. Trusted sign-in itself must also be enabled and separately provisioned. `enabled` must be boolean `true` (not a
   truthy string), and a valid matching P-256 private JWK (kty, crv, x, y, d) and contact URI
   (e.g. the official Cloud HTTPS site or mailto contact) must be present. Never put a private
   JWK in browser JS, logs, a repo, or a dashboard response. Return only the public key.
@@ -32,7 +32,7 @@ service. Notification permission, trusted-device enrollment and browser support 
   should also unsubscribe locally. Password/security recovery and device revocation must
   delete the trusted session; session FK cascade then removes subscription.
 - For the new pending login stage, after password verification and successful pending challenge
-  database INSERT, trigger `notify({userId})` via execution context waitUntil where available.
+  database INSERT, trigger `notify({userId,challengeId})` via execution context waitUntil where available.
   Never accept owner identity or arbitrary payload from a public route. The only result is
   aggregate `{accepted,attempted}`. Never use this result to approve an authentication request.
   If notification is unavailable, the trusted installed Cloud app can still open and retrieve
@@ -68,6 +68,8 @@ independently verifies ES256 with Node Crypto, decrypts with independent Node HK
 AES-GCM, and exercises the exact subscription/dispatch SQL using SQLite. It tests provider
 allowlist, cross-account/revoked/expired/unverified sessions, durable quota, duplicate dispatch,
 generic plaintext, status, cleanup and no retries on errors.
+
+Combined signed Worker fixture `node scripts/test-trusted-signin.mjs` exercises real local accounts and OTP verification, trusted enrollment, actual password-stage pending challenge, generic encrypted mock-provider notification (independently decrypted), successful six-digit confirmation and OAuth, lost-device recovery, session/subscription revocation and explicit unsubscribe. All 19 migrations applied to disposable local D1; build and Wrangler dry-run passed.
 
 Before enabling: reviewed account integration tests, explicit VAPID key provisioning via Worker
 secrets, supported browser installation/permission, actual consenting Apple/Android/desktop

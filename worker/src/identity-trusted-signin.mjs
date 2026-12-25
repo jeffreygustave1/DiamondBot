@@ -14,8 +14,16 @@ function randomCode(){const a=new Uint32Array(1),limit=4294000000;do{crypto.getR
 const same=(r,origin)=>r?.headers.get('origin')===origin&&r?.headers.get('content-type')==='application/json';
 const validEmail=e=>typeof e==='string'&&e.length<=254&&/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)&&!/@diamond\.com$/i.test(e);
 const isVerified=u=>u?.emailVerified===true||u?.emailVerified===1;
+async function readBody(request,limit){
+ const size=request.headers.get('content-length');if(size&&(!/^\d+$/.test(size)||Number(size)>limit))throw Error();
+ if(!request.body)throw Error();
+ const reader=request.body.getReader(),chunks=[];let total=0;
+ try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>limit){await reader.cancel();throw Error();}chunks.push(value);}}finally{reader.releaseLock();}
+ const bytes=new Uint8Array(total);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+ const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));if(!value||typeof value!=='object'||Array.isArray(value))throw Error();return value;
+}
 const cookieOptions={secure:true,httpOnly:true,sameSite:'strict',path:'/',maxAge:300};
-export function createTrustedSignIn({db,origin,enabled,secret,send,now=()=>Date.now()}){
+export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,now=()=>Date.now()}){
  const configured=enabled&&typeof secret==='string'&&secret.length>=32;
  let permittedUser=null,permittedPurpose='signin',permittedEpoch=null; // only this request's actual successful challenge can grant session creation.
  const policy=async id=>await db.prepare('SELECT user_id,epoch FROM identity_signin_policy WHERE user_id=?').bind(id).first();
@@ -80,6 +88,12 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,now=()=>Date.
    ]);
    if(inserted[1].meta?.changes!==1)fail('TRY_LATER','TOO_MANY_REQUESTS');
    ctx.setCookie(COOKIE,token,cookieOptions);
+   // Generic opt-in notification only. Delivery failure never blocks login or
+   // changes challenge state. No OTP, cookie, destination or password passed.
+   if(push){
+     const task=Promise.resolve().then(()=>push.notify({userId:user.id,challengeId:id})).catch(()=>null);
+     if(typeof queue==='function'){try{queue(task);}catch{await task;}}else await task;
+   }
    return ctx.json({challengeRequired:true,expiresAt:t+TTL});
   }),
   diamondTrustedConfirm:createAuthEndpoint('/diamond-sign-in/confirm',{method:'POST',body:z.object({code:z.string().regex(/^\d{6}$/)})},async ctx=>{
@@ -167,7 +181,8 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,now=()=>Date.
    const pending=await db.prepare("SELECT 1 AS ok FROM identity_device_enrollment WHERE session_id=? AND user_id=? AND state='sent' AND attempts<5 AND expires_ms>?").bind(sid,uid,now()).first();
    const enrolled=!!await trusted(uid,sid);
    const signInPending=enrolled&&!!await db.prepare("SELECT 1 AS ok FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>? LIMIT 1").bind(uid,now()).first();
-   return json({eligible:validEmail(session.user.email),pending:!!pending,enrolled,signInPending,push:{enabled:false}});
+   const pushStatus=enrolled&&push?await push.status({userId:uid,sessionId:sid}):{enabled:false,enrolled:false,vapidPublicKey:''};
+   return json({eligible:validEmail(session.user.email),pending:!!pending,enrolled,signInPending,push:pushStatus});
   }
   if(pathname==='/api/identity/sign-in-requests'&&request.method==='GET'){
    // Same-origin fetch, no cross-origin JSON or cache exposure.
@@ -178,10 +193,22 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,now=()=>Date.
    return json({requests});
   }
   if(request.method!=='POST'||!same(request,origin))return json({error:'FORBIDDEN'},403);
-  if(pathname==='/api/identity/device-subscribe'||pathname==='/api/identity/device-unsubscribe')return json({error:'PUSH_UNAVAILABLE'},503);
+  if(pathname==='/api/identity/device-subscribe'||pathname==='/api/identity/device-unsubscribe'){
+   if(!push||!await trusted(uid,sid))return json({error:'TRUSTED_DEVICE_REQUIRED'},403);
+   let payload;try{payload=await readBody(request,4096);}catch{return json({error:'INVALID_REQUEST'},400);}
+   if(pathname.endsWith('/device-unsubscribe')){
+    if(Object.keys(payload).length)return json({error:'INVALID_REQUEST'},400);
+    const result=await push.unsubscribe({userId:uid,sessionId:sid});
+    return result.ok?json(result):json({error:'PUSH_UNAVAILABLE'},503);
+   }
+   if(!await push.status({userId:uid,sessionId:sid}).then(s=>s.enabled))return json({error:'PUSH_UNAVAILABLE'},503);
+   if(Object.keys(payload).some(key=>!['endpoint','expirationTime','keys'].includes(key))||typeof payload.keys!=='object'||!payload.keys||Object.keys(payload.keys).some(key=>!['p256dh','auth'].includes(key)))return json({error:'INVALID_SUBSCRIPTION'},400);
+   const result=await push.subscribe({userId:uid,sessionId:sid,subscription:payload});
+   return result.ok?json(result):json({error:'INVALID_SUBSCRIPTION'},400);
+  }
   const created=new Date(session.session.createdAt).getTime(),t=now();
   if(!validEmail(session.user.email)||!Number.isFinite(created)||created>t||t-created>15*60000||typeof send!=='function')return json({error:'FRESH_VERIFIED_SESSION_REQUIRED'},403);
-  let body;try{const raw=await request.text();if(raw.length>256)throw Error();body=JSON.parse(raw);if(!body||typeof body!=='object'||Array.isArray(body))throw Error();}catch{return json({error:'INVALID_REQUEST'},400);}
+  let body;try{body=await readBody(request,256);}catch{return json({error:'INVALID_REQUEST'},400);}
   const email=session.user.email,day=new Date(t).toISOString().slice(0,10);
   if(pathname==='/api/identity/trusted-device/enroll/request'){
    if(Object.keys(body).length)return json({error:'INVALID_REQUEST'},400);
