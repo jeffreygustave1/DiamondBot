@@ -6,6 +6,7 @@ import { handleSiteRoutes } from './sites';
 import { handleWidgetRoutes } from './widget';
 import { handleLoungeRoutes } from './lounge';
 import { getWatchCatalog } from './watch-catalog';
+import { createQrSignIn, qrSecretReady } from './identity-qr-signin.mjs';
 import { createInternalMail, mailKeyReady } from './identity-internal-mail.mjs';
 import { createNativeFirst, nativePlaceholder } from './identity-native-first.mjs';
 import { createTrustedSigninPush } from './identity-trusted-push.mjs';
@@ -38,6 +39,9 @@ interface Env {
   DIAMOND_TRUSTED_SIGNIN_SECRET?: string;
   DIAMOND_NATIVE_FIRST_ENABLED?: string;
   DIAMOND_NATIVE_ONBOARDING_ENABLED?: string;
+  DIAMOND_QR_SIGNIN_ENABLED?: string;
+  DIAMOND_QR_SIGNIN_SECRET?: string;
+  DIAMOND_QR_EDGE_LIMITER?: {limit(input:{key:string}):Promise<{success:boolean}>};
   DIAMOND_OAUTH_REQUIRE_VERIFIED?: string;
   DIAMOND_NATIVE_FIRST_SECRET?: string;
   DIAMOND_NATIVE_FIRST_RATE_LIMITER?: {limit(input:{key:string}):Promise<{success:boolean}>};
@@ -74,7 +78,7 @@ async function verifyDiscordRequest(request: Request, body: string, publicKeyHex
 function discordEphemeral(content: string): Response {
   return Response.json({ type: 4, data: { content, flags: 64, allowed_mentions: { parse: [] } } }, { headers: { 'cache-control': 'no-store' } });
 }
-function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSignIn>, nativeFirst: ReturnType<typeof createNativeFirst>) {
+function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSignIn>, nativeFirst: ReturnType<typeof createNativeFirst>, qrSignin: ReturnType<typeof createQrSignIn>) {
   const recoverySender = env.DIAMOND_PASSWORD_RECOVERY_ENABLED === '1'
     ? createBrevoRecoverySender({ apiKey: env.BREVO_API_KEY, from: env.BREVO_VERIFICATION_FROM })
     : null;
@@ -97,6 +101,7 @@ function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSign
     plugins: [
       trustedSignin.plugin,
       nativeFirst.plugin,
+      qrSignin.plugin,
       username({ minUsernameLength: 3, maxUsernameLength: 32, usernameValidator: (value) => /^[A-Za-z0-9._-]+$/.test(value) }),
       jwt({ disableSettingJwtHeader: true }),
       oauthProvider({
@@ -309,6 +314,22 @@ export default {
       const limited=await env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER.limit({key:ip+':'+lane});
       if(!limited.success) return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
+    const qrPath=/^\/api\/identity\/qr\/(start|status|inspect|approve\/(options|confirm)|deny|redeem|cancel)$/.test(url.pathname)||url.pathname==='/api/auth/diamond-qr/redeem';
+    const qrConfigured=env.DIAMOND_QR_SIGNIN_ENABLED==='1'&&qrSecretReady(env.DIAMOND_QR_SIGNIN_SECRET)&&typeof env.DIAMOND_QR_EDGE_LIMITER?.limit==='function'
+      &&env.DIAMOND_NATIVE_FIRST_ENABLED==='1'&&typeof env.DIAMOND_NATIVE_FIRST_SECRET==='string'&&env.DIAMOND_NATIVE_FIRST_SECRET.length>=32&&typeof env.DIAMOND_NATIVE_FIRST_RATE_LIMITER?.limit==='function'
+      &&env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1'&&typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET==='string'&&env.DIAMOND_TRUSTED_SIGNIN_SECRET.length>=32&&typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit==='function';
+    if(url.pathname==='/api/identity/qr-capability'){
+      if(request.method!=='GET')return Response.json({error:'METHOD_NOT_ALLOWED'},{status:405,headers:{'cache-control':'no-store'}});
+      if(env.DIAMOND_QR_SIGNIN_ENABLED!=='1')return Response.json({qrEnabled:false},{headers:{'cache-control':'no-store'}});
+      if(!qrConfigured)return Response.json({error:'QR_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      return Response.json({qrEnabled:true},{headers:{'cache-control':'no-store'}});
+    }
+    if(qrPath){
+      if(!qrConfigured)return Response.json({error:'QR_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      const ip=request.headers.get('cf-connecting-ip');
+      if(!ip||ip.length>64)return Response.json({error:'QR_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      if(!(await env.DIAMOND_QR_EDGE_LIMITER!.limit({key:ip})).success)return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
+    }
     const nativePath=/^\/api\/identity\/native-first\/(start|resume|status|security-notice|cancel|registration-options|register-passkey|assertion-options|verify-passkey|activation-code|activate|return\/(start|verify)|recovery\/(start|registration-options|register-passkey|assertion-options|verify-passkey|complete))$/.test(url.pathname) || /^\/api\/auth\/diamond-native\//.test(url.pathname);
     if(url.pathname==='/api/identity/native-first-capability') {
       if(request.method!=='GET')return Response.json({error:'METHOD_NOT_ALLOWED'},{status:405,headers:{'cache-control':'no-store'}});
@@ -347,7 +368,15 @@ export default {
       enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1',secret:env.DIAMOND_TRUSTED_SIGNIN_SECRET,
       send:env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1' ? createBrevoVerificationSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}) : null,
     });
-    const auth = createAuth(env,trustedSignin,nativeFirst);
+    const qrSignin=createQrSignIn({db:env.DB,enabled:qrConfigured,secret:env.DIAMOND_QR_SIGNIN_SECRET,nativeVerified:nativeFirst.nativeVerified,issueQrSession:trustedSignin.issueQrSession});
+    const auth=createAuth(env,trustedSignin,nativeFirst,qrSignin);
+    if(qrPath){
+      if(url.pathname.endsWith('/redeem')){
+        const forwarded=new URL(request.url);forwarded.pathname='/api/auth/diamond-qr/redeem';
+        const response=await auth.handler(new Request(forwarded,request));const headers=new Headers(response.headers);headers.set('cache-control','no-store');return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+      }
+      return qrSignin.handle(request,()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}));
+    }
     if(internalMailPath) {
       const mail=createInternalMail({db:env.MAIL_DB,identityDb:env.DB,enabled:env.DIAMOND_INTERNAL_MAIL_ENABLED==='1',secret:env.DIAMOND_MAIL_SECRET,nativeVerified:nativeFirst.nativeVerified});
       return mail.handle(request,()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}));

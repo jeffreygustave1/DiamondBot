@@ -253,5 +253,12 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
   if(result[0].meta?.changes!==1)return json({error:'INVALID_OR_EXPIRED_CODE'},400);
   return json({ok:true,enrolled:true});
  }
- return {plugin,beforeSession,handle};
+ // Called only by the verified QR redemption endpoint after atomic proof
+ // consumption. This ordinary signed session does not enroll the requester.
+ async function issueQrSession(ctx,uid,epoch){
+  if(!configured||!await nativeVerified(uid)||(await policy(uid))?.epoch!==epoch)return null;
+  permittedUser=uid;permittedPurpose='signin';permittedEpoch=epoch;
+  return ctx.context.internalAdapter.createSession(uid,false);
+ }
+ return {plugin,beforeSession,handle,issueQrSession};
 }
