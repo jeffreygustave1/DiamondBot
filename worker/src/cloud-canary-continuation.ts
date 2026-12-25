@@ -1,5 +1,6 @@
 // Detached Cloud Identity continuation. Legacy Bot and unconfigured Cloud fail closed.
 import {verifyOAuthQueryParams} from "@better-auth/oauth-provider";
+import {cloudPasswordCandidate,CLOUD_ORIGIN} from "./cloud-candidate-policy.mjs";
 const fixtureOrigin="https://127.0.0.1:18791";
 const fixtureClient="cloud-canary-client-00000000000000001", fixtureRedirect="https://cloud-rp.example.invalid/callback";
 const fixedPath="/api/auth/oauth2/authorize", cookieName="__Secure-cloud_identity_pending";
@@ -9,11 +10,10 @@ const digest=async(value:string)=>Array.from(new Uint8Array(await crypto.subtle.
 export async function cloudCanaryContinuation(request:Request,env:any,auth:any):Promise<Response|null>{
  const u=new URL(request.url);if(!u.pathname.startsWith("/api/identity/cloud/"))return null;
  const local=env.CLOUD_IDENTITY_CONTINUATION_CANARY==="local-fixture-only"&&env.APP_ORIGIN===fixtureOrigin&&u.origin===fixtureOrigin;
- // Public Cloud endpoints are hard-disabled in the detached worker until
- // issuer-level trusted-device enforcement exists, not merely this resume.
- if(!local)return die(404);
- const origin=fixtureOrigin;
- const registry:Record<string,string>={[fixtureClient]:fixtureRedirect};
+ const candidate=u.origin===CLOUD_ORIGIN?cloudPasswordCandidate(env):null;
+ if(!local&&!candidate)return die(404);
+ const origin=local?fixtureOrigin:CLOUD_ORIGIN;
+ const registry:Record<string,string>=local?{[fixtureClient]:fixtureRedirect}:{[candidate!.clientId]:candidate!.callback};
  const cookie=request.headers.get("cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith(cookieName+"="))?.slice(cookieName.length+1);
  if(request.method!=="POST"||request.headers.get("origin")!==origin||!request.headers.get("content-type")?.startsWith("application/json"))return die(403);
  if(u.pathname.endsWith("/pending")){

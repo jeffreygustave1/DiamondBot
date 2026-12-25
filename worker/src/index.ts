@@ -7,6 +7,7 @@ import { handleWidgetRoutes } from './widget';
 import { handleLoungeRoutes } from './lounge';
 import { getWatchCatalog } from './watch-catalog';
 import {cloudCanaryContinuation} from "./cloud-canary-continuation";
+import {cloudPasswordCandidate,CLOUD_ORIGIN} from "./cloud-candidate-policy.mjs";
 
 interface Env {
   DB: D1Database;
@@ -52,7 +53,7 @@ function createAuth(env: Env) {
         strategy: 'compact',
       },
     },
-    trustedOrigins: [env.APP_ORIGIN, 'https://diamondchat.pages.dev', 'https://diamondsite.pages.dev', 'https://diamond-lounge.pages.dev', 'https://diamondlux.pages.dev'],
+    trustedOrigins: env.APP_ORIGIN===CLOUD_ORIGIN ? [env.APP_ORIGIN, ...(cloudPasswordCandidate(env)?[cloudPasswordCandidate(env)!.origin]:[])] : [env.APP_ORIGIN, 'https://diamondchat.pages.dev', 'https://diamondsite.pages.dev', 'https://diamond-lounge.pages.dev', 'https://diamondlux.pages.dev'],
     disabledPaths: ['/token'],
     plugins: [
       username({ minUsernameLength: 3, maxUsernameLength: 32, usernameValidator: (value) => /^[A-Za-z0-9._-]+$/.test(value) }),
@@ -111,9 +112,14 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     try {
     const url = new URL(request.url);
-    // Detached candidate must not issue actual Cloud grants until trusted-device
-    // enforcement is verified at every issuer entry point, including direct calls.
-    if(env.APP_ORIGIN==="https://diamondcloud.pages.dev" && (url.pathname.startsWith("/api/auth/")||url.pathname.startsWith("/api/identity/")))return Response.json({error:"CLOUD_IDENTITY_RELEASE_DISABLED"},{status:503,headers:{"cache-control":"no-store"}});
+    // Password-only candidate remains disabled unless independently reviewed.
+    const cloudCandidate=cloudPasswordCandidate(env);
+    if(env.APP_ORIGIN===CLOUD_ORIGIN && (url.pathname.startsWith("/api/auth/")||url.pathname.startsWith("/api/identity/"))){
+      if(!cloudCandidate||url.origin!==CLOUD_ORIGIN)return Response.json({error:"CLOUD_IDENTITY_RELEASE_DISABLED"},{status:503,headers:{"cache-control":"no-store"}});
+      if(["/api/auth/oauth2/authorize","/api/auth/oauth2/public-client"].includes(url.pathname)&&url.searchParams.get("client_id")!==cloudCandidate.clientId)return new Response(null,{status:403});
+      if(url.pathname==="/api/auth/oauth2/authorize"&&url.searchParams.get("redirect_uri")!==cloudCandidate.callback)return new Response(null,{status:403});
+      if(url.pathname==="/api/auth/oauth2/token"&&request.method==="POST"){const fields=await request.clone().formData().catch(()=>null);if(!fields||fields.get("client_id")!==cloudCandidate.clientId)return new Response(null,{status:403});}
+    }
     if (url.pathname === '/api/watch/catalog' && request.method === 'GET') {
       return Response.json(getWatchCatalog(), { headers: { 'cache-control': 'public, max-age=300' } });
     }
@@ -262,7 +268,7 @@ export default {
     if (siteResponse) return siteResponse;
     if (url.pathname.startsWith('/api/auth/')) {
       const origin = request.headers.get('Origin') ?? '';
-      const allowedOrigins = new Set([
+      const allowedOrigins = new Set(env.APP_ORIGIN===CLOUD_ORIGIN?[env.APP_ORIGIN,...(cloudCandidate?[cloudCandidate.origin]:[])]:[
         env.APP_ORIGIN,
         'https://diamondchat.pages.dev',
         'https://diamondsite.pages.dev',

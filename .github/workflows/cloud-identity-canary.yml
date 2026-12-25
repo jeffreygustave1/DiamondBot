@@ -7,6 +7,8 @@ on:
       - 'scripts/test-cloud-identity-canary.mjs'
       - 'scripts/test-cloud-identity-browser.mjs'
       - 'worker/src/cloud-canary-continuation.ts'
+      - 'worker/src/cloud-candidate-policy.mjs'
+      - 'worker/src/cloud-candidate-policy.test.mjs'
       - 'worker/src/index.ts'
       - 'src/cloud-identity-entry.tsx'
       - 'src/components/AuthDialog.tsx'
@@ -31,5 +33,6 @@ jobs:
       - run: npm install --no-save --no-audit --no-fund playwright
       - run: sudo apt-get update -qq && sudo apt-get install -y libnss3-tools
       - run: npx playwright install chromium
+      - run: node --test worker/src/cloud-candidate-policy.test.mjs staging/cloud-identity/fixture-transfer.test.mjs && node --check staging/cloud-identity/provision-disabled.mjs
       - run: npm run build && npx vite build --config vite.config.cloud-identity.ts
       - run: CLOUD_IDENTITY_BROWSER_TEST=1 bash scripts/cloud-identity-canary.sh --disposable-local

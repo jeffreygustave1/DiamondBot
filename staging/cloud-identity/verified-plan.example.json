@@ -1,0 +1,13 @@
+{
+  "plan": "Workers Free",
+  "zeroIncrementalCost": false,
+  "reviewedByOperator": false,
+  "accountId": "<verified account id>",
+  "verifiedAt": "<ISO date time>",
+  "remainingD1Reads": 0,
+  "remainingD1Writes": 0,
+  "remainingWorkerRequests": 0,
+  "remainingD1StorageBytes": 0,
+  "authorizedAction": "<specific approval>",
+  "reviewedRevision": "<exact reviewed git revision>"
+}
