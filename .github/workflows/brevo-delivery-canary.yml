@@ -1,0 +1,24 @@
+name: DIAMOND verification sender delivery canary
+on:
+  push:
+    branches: [dot/legacy-id-completion]
+    paths: [scripts/brevo-delivery-canary.mjs]
+permissions:
+  contents: read
+concurrency:
+  group: diamond-brevo-single-delivery-canary
+  cancel-in-progress: false
+jobs:
+  one-email:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Send one user-authorized real delivery test
+        env:
+          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+          BREVO_VERIFICATION_FROM: ${{ secrets.BREVO_VERIFICATION_FROM }}
+        run: node scripts/brevo-delivery-canary.mjs

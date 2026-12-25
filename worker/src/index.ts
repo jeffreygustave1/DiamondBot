@@ -6,6 +6,8 @@ import { handleSiteRoutes } from './sites';
 import { handleWidgetRoutes } from './widget';
 import { handleLoungeRoutes } from './lounge';
 import { getWatchCatalog } from './watch-catalog';
+import { claimLegacyId } from './identity-claim.mjs';
+import { createBrevoVerificationSender, handleEmailVerification } from './identity-email-verification.mjs';
 
 interface Env {
   DB: D1Database;
@@ -13,6 +15,10 @@ interface Env {
   BETTER_AUTH_SECRET: string;
   APP_ORIGIN: string;
   DISCORD_PUBLIC_KEY?: string;
+  DIAMOND_EMAIL_VERIFICATION_ENABLED?: string;
+  DIAMOND_OTP_SECRET?: string;
+  BREVO_API_KEY?: string;
+  BREVO_VERIFICATION_FROM?: string;
 }
 
 function hexToBytes(value: string): Uint8Array | null {
@@ -220,6 +226,23 @@ export default {
     if (loungeResponse) return loungeResponse;
 
     const auth = createAuth(env);
+    if (url.pathname === '/api/identity/email-verification/request' || url.pathname === '/api/identity/email-verification/confirm') {
+      const send = env.DIAMOND_EMAIL_VERIFICATION_ENABLED === '1'
+        ? createBrevoVerificationSender({ apiKey: env.BREVO_API_KEY, from: env.BREVO_VERIFICATION_FROM })
+        : null;
+      return handleEmailVerification(request, { origin: env.APP_ORIGIN, db: env.DB,
+        secret: env.DIAMOND_OTP_SECRET,
+        send,
+        getSession: () => auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } }),
+      });
+    }
+    if (url.pathname === '/api/identity/claim-id') {
+      return claimLegacyId(request, {
+        origin: env.APP_ORIGIN,
+        getSession: () => auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } }),
+        db: env.DB,
+      });
+    }
     if (url.pathname === '/api/identity/consent-info' && request.method === 'GET') {
       const params = url.searchParams;
       const signedKeys = new Set(['sig', 'ba_param', ...params.getAll('ba_param')]);
