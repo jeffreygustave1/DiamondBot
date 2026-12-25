@@ -63,3 +63,10 @@
 .auth-provider>span:nth-child(2){min-width:0;overflow-wrap:anywhere}
 .auth-provider small{max-width:42%;text-align:right;line-height:1.25;flex:0 0 auto}
 @media(max-width:520px){.auth-provider-list{gap:7px;margin-top:15px}.auth-provider{min-height:48px;padding:8px 10px;gap:8px}}
+
+/* DIAMOND ID issuer: optical fit for the original animated gem's padded canvas.
+   The 30px provider slot remains unchanged, with ~26px visible art at 4.5×. */
+.auth-provider-diamond .auth-provider-icon{position:relative;overflow:hidden;flex:0 0 30px;width:30px;height:30px}
+.auth-provider-diamond .auth-provider-icon > img[src="/diamond.gif"]{position:absolute;inset:0;margin:auto;width:30px;height:30px;max-width:none;max-height:none;object-fit:contain;transform:scale(4.5);transform-origin:center;pointer-events:none}
+/* Consent's existing 68px layout slot also uses the same padded source. */
+.oauth-consent-card > .oauth-consent-diamond[src="/diamond.gif"]{transform:scale(4.5);transform-origin:center;pointer-events:none;position:relative;z-index:0}
