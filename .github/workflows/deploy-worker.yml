@@ -46,6 +46,11 @@ on:
         required: false
         default: ""
         type: string
+      qr_signin:
+        description: "Optional: type QR to enable trusted one-time QR sign-in (requires NATIVE and TRUSTED)"
+        required: false
+        default: ""
+        type: string
       email_alias:
         description: "Optional: type ALIAS to enable verified optional sign-in email linking"
         required: false
@@ -93,6 +98,7 @@ jobs:
           TRUSTED_SIGNIN_CONFIRMATION: ${{ inputs.trusted_signin }}
           NATIVE_FIRST_CONFIRMATION: ${{ inputs.native_first }}
           ONBOARDING_CONFIRMATION: ${{ inputs.native_onboarding }}
+          QR_CONFIRMATION: ${{ inputs.qr_signin }}
         run: |
           set -euo pipefail
           if [[ ( "$TRUSTED_PUSH_CONFIRMATION" == PUSH || "$NATIVE_FIRST_CONFIRMATION" == NATIVE ) && "$TRUSTED_SIGNIN_CONFIRMATION" != TRUSTED ]]; then
@@ -100,6 +106,9 @@ jobs:
           fi
           if [[ "$ONBOARDING_CONFIRMATION" == ONBOARDING && ( "$NATIVE_FIRST_CONFIRMATION" != NATIVE || "$TRUSTED_SIGNIN_CONFIRMATION" != TRUSTED ) ]]; then
             echo "Onboarding requires explicit native and trusted activation."; exit 1
+          fi
+          if [[ "$QR_CONFIRMATION" == QR && ( "$NATIVE_FIRST_CONFIRMATION" != NATIVE || "$TRUSTED_SIGNIN_CONFIRMATION" != TRUSTED ) ]]; then
+            echo "QR requires explicit native and trusted activation."; exit 1
           fi
           test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "Missing GitHub variable CLOUDFLARE_ACCOUNT_ID"; exit 1; }
           test -n "$CLOUDFLARE_API_TOKEN" || { echo "Missing GitHub secret CLOUDFLARE_API_TOKEN"; exit 1; }
@@ -232,6 +241,16 @@ jobs:
         run: |
           set -euo pipefail
           node --input-type=module -e 'const s=process.env.DIAMOND_EMAIL_ALIAS_SECRET;if(!/^[a-f0-9]{64}$/i.test(s||""))throw Error("Missing independent email alias secret");process.stdout.write(JSON.stringify({DIAMOND_EMAIL_ALIAS_SECRET:s,DIAMOND_EMAIL_ALIAS_ENABLED:"1"}))' | npx wrangler secret bulk --config worker/wrangler.toml
+
+      - name: Enable reviewed QR sign-in (explicit activation only)
+        if: ${{ inputs.qr_signin == 'QR' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          DIAMOND_QR_SIGNIN_SECRET: ${{ secrets.DIAMOND_QR_SIGNIN_SECRET }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e 'const s=process.env.DIAMOND_QR_SIGNIN_SECRET;if(!/^[a-f0-9]{64}$/i.test(s||""))throw Error("Missing independent QR sign-in secret");process.stdout.write(JSON.stringify({DIAMOND_QR_SIGNIN_SECRET:s,DIAMOND_QR_SIGNIN_ENABLED:"1"}))' | npx wrangler secret bulk --config worker/wrangler.toml
 
       - name: Deploy Diamond Bot API Worker
         env:

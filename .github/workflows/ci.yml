@@ -37,7 +37,7 @@ jobs:
         run: node --experimental-sqlite --test scripts/test-legacy-id-claim.mjs scripts/test-identity-email-verification.mjs scripts/test-identity-verified-recovery.mjs
 
       - name: Exercise staged trusted sign-in, recovery and generic push
-        run: node --experimental-sqlite scripts/test-native-first.mjs && node --experimental-sqlite scripts/test-trusted-signin.mjs && node --experimental-sqlite --test scripts/test-identity-trusted-push.mjs
+        run: node --experimental-sqlite scripts/test-qr-signin.mjs && node --experimental-sqlite scripts/test-native-first.mjs && node --experimental-sqlite scripts/test-trusted-signin.mjs && node --experimental-sqlite --test scripts/test-identity-trusted-push.mjs
 
       - name: Test private profile photo storage and signed owner access
         run: node --experimental-sqlite --test scripts/test-profile-photo-jpeg.mjs && node --experimental-sqlite scripts/test-profile-photo-worker.mjs

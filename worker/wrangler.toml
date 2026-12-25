@@ -66,3 +66,11 @@ namespace_id = "2026122505"
   [ratelimits.simple]
   limit = 40
   period = 60
+
+# Staged QR sign-in rate limit; no rollout flag or secret in source.
+[[ratelimits]]
+name = "DIAMOND_QR_EDGE_LIMITER"
+namespace_id = "2026122506"
+  [ratelimits.simple]
+  limit = 60
+  period = 60

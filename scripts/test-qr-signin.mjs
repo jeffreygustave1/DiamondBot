@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import {randomBytes,createHash,generateKeyPairSync,sign} from 'node:crypto';
+import {mkdtemp,readFile,writeFile,readdir,rm,symlink,mkdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {DatabaseSync} from 'node:sqlite';
+import {encodeCBOR} from '@levischuck/tiny-cbor';
+const root=resolve(new URL('..',import.meta.url).pathname),dir=await mkdtemp(join(tmpdir(),'diamond-qr-fixture-')),cloud='https://diamondcloud.pages.dev',identity='https://diamondbot.fixture.invalid',password=randomBytes(24).toString('hex');
+const originalFetch=globalThis.fetch;let sqlite;
+const b64=x=>Buffer.from(x).toString('base64url'),sha=x=>createHash('sha256').update(x).digest();
+function passkey(){
+ const pair=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),jwk=pair.publicKey.export({format:'jwk'}),id=randomBytes(32),pub=encodeCBOR(new Map([[1,2],[3,-7],[-1,1],[-2,Buffer.from(jwk.x,'base64url')],[-3,Buffer.from(jwk.y,'base64url')]]));
+ return {
+  register(options){const client=Buffer.from(JSON.stringify({type:'webauthn.create',challenge:options.challenge,origin:cloud,crossOrigin:false})),size=Buffer.alloc(2);size.writeUInt16BE(id.length);const data=Buffer.concat([sha('diamondcloud.pages.dev'),Buffer.from([0x45]),Buffer.alloc(4),Buffer.alloc(16),size,id,Buffer.from(pub)]);return {id:b64(id),rawId:b64(id),type:'public-key',response:{clientDataJSON:b64(client),attestationObject:b64(encodeCBOR(new Map([['fmt','none'],['attStmt',new Map()],['authData',data]])))},clientExtensionResults:{}};},
+  assertion(options,{counter=1,uv=true,origin=cloud,rp='diamondcloud.pages.dev',otherKey=false}={}){const client=Buffer.from(JSON.stringify({type:'webauthn.get',challenge:options.challenge,origin,crossOrigin:false})),count=Buffer.alloc(4);count.writeUInt32BE(counter);const data=Buffer.concat([sha(rp),Buffer.from([uv?0x05:0x01]),count]);return {id:b64(id),rawId:b64(id),type:'public-key',response:{clientDataJSON:b64(client),authenticatorData:b64(data),signature:b64(sign('sha256',Buffer.concat([data,sha(client)]),otherKey?generateKeyPairSync('ec',{namedCurve:'prime256v1'}).privateKey:pair.privateKey)),userHandle:null},clientExtensionResults:{}};}
+ };
+}
+function wrap(native,counter){
+ const brand=new WeakSet();const stmt=(sql,values=[])=>{const w={bind(...a){return stmt(sql,a)},first(){counter.n++;return native.prepare(sql).get(...values)??null},all(){counter.n++;return {results:native.prepare(sql).all(...values)}},run(){counter.n++;return {meta:{changes:Number(native.prepare(sql).run(...values).changes)}}}};brand.add(w);return w};
+ return {native,prepare:stmt,batch(stmts){assert.ok(stmts.every(s=>brand.has(s)));native.exec('BEGIN IMMEDIATE');try{const r=stmts.map(s=>s.run());native.exec('COMMIT');return r}catch(e){native.exec('ROLLBACK');throw e}}};
+}
+try{
+ await symlink(join(root,'node_modules'),join(dir,'node_modules'),'dir');await mkdir(join(dir,'src'));
+ for(const f of await readdir(join(root,'worker/src')))await writeFile(join(dir,'src',f),await readFile(join(root,'worker/src',f)));
+ const entry=join(dir,'src/index.ts'),src=await readFile(entry,'utf8');await writeFile(entry,src.replace('database: env.DB,','database: env.DB.native,'));
+ const bundle=join(dir,'worker.mjs');execFileSync(join(root,'node_modules/.bin/esbuild'),[entry,'--bundle','--platform=node','--format=esm','--packages=external','--outfile='+bundle],{stdio:'ignore'});
+ const {default:worker}=await import(bundle);sqlite=new DatabaseSync(join(dir,'identity.sqlite'));sqlite.exec('PRAGMA foreign_keys=ON');
+ for(const f of (await readdir(join(root,'worker/migrations'))).filter(x=>x.endsWith('.sql')).sort())sqlite.exec(await readFile(join(root,'worker/migrations',f),'utf8'));
+ const hits={n:0},limiter={limit:async()=>({success:true})};
+ const env={DB:wrap(sqlite,hits),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_NATIVE_ONBOARDING_ENABLED:'1',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:limiter,DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:limiter,DIAMOND_QR_SIGNIN_ENABLED:'1',DIAMOND_QR_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_QR_EDGE_LIMITER:limiter};
+ globalThis.fetch=async()=>{throw Error('No external network in QR fixture');};
+ const call=async(path,{cookie='',body,method=body===undefined?'GET':'POST',origin=cloud,expected=200,extra={}}={})=>{
+  const response=await worker.fetch(new Request(identity+path,{method,headers:{origin,cookie,'cf-connecting-ip':'192.0.2.66','user-agent':'Mozilla Windows NT fixture',...(body===undefined?{}:{'content-type':'application/json'}),...extra},...(body===undefined?{}:{body:JSON.stringify(body)})}),env,{waitUntil(){}});
+  const text=await response.text();assert.equal(response.status,expected,path+': '+text.slice(0,300));const cookies=response.headers.getSetCookie();return {data:JSON.parse(text),cookies,cookie:cookies.map(x=>x.split(';')[0]).join('; ')};
+ };
+ const native='/api/identity/native-first/',qr='/api/identity/qr/',q=(path,options)=>call(qr+path,options);
+ async function account(username){
+  const k=passkey(),boot=await call(native+'start',{body:{name:username,username,password}});
+  const reg=(await call(native+'registration-options',{cookie:boot.cookie,body:{}})).data.options;
+  await call(native+'register-passkey',{cookie:boot.cookie,body:k.register(reg)});
+  const opt=(await call(native+'assertion-options',{cookie:boot.cookie,body:{}})).data.options;
+  await call(native+'verify-passkey',{cookie:boot.cookie,body:k.assertion(opt)});
+  const signed=await call(native+'activate',{cookie:boot.cookie,body:{}});
+  const uid=sqlite.prepare('SELECT id FROM user WHERE username=?').get(username).id;
+  return {k,cookie:signed.cookie,uid};
+ }
+ assert.equal((await call('/api/identity/qr-capability')).data.qrEnabled,true);
+ env.DIAMOND_QR_SIGNIN_ENABLED='0';assert.equal((await call('/api/identity/qr-capability')).data.qrEnabled,false);await q('start',{body:{},expected:503});env.DIAMOND_QR_SIGNIN_ENABLED='1';
+ const prior=hits.n;env.DIAMOND_QR_EDGE_LIMITER={limit:async()=>({success:false})};await q('start',{body:{},expected:429});assert.equal(hits.n,prior);env.DIAMOND_QR_EDGE_LIMITER=limiter;
+ const alice=await account('qr-alice'),bob=await account('qr-bob');
+ const unverified=await call('/api/auth/sign-up/email',{origin:identity,body:{name:'Unverified',username:'qr-unverified',email:'qr-unverified@example.invalid',password}});
+ await q('start',{body:{redirect:'https://evil.invalid'},expected:400});
+ const request=await q('start',{body:{}});
+ assert.match(request.data.requestId,/^[A-Za-z0-9_-]{43}$/);assert.match(request.data.matchingNumber,/^\d{4}$/);
+ assert.equal(Object.keys(request.data).sort().join(','),'expiresAt,matchingNumber,requestId');
+ assert.equal(request.cookies.length,1);assert.match(request.cookies[0],/^__Host-diamond-qr-requester=[a-f0-9]{64}; Max-Age=300; Path=\/; HttpOnly; Secure; SameSite=Strict$/);
+ const rawToken=request.cookie.split('=')[1],reqId=request.data.requestId,number=request.data.matchingNumber,fields={requestId:reqId,matchingNumber:number};
+ assert.ok(!JSON.stringify(request.data).includes(rawToken));assert.ok(!JSON.stringify(sqlite.prepare('SELECT * FROM identity_qr_request').all()).includes(rawToken));
+ assert.equal((await q('status',{cookie:request.cookie})).data.state,'pending');
+ await q('status',{cookie:request.cookie,expected:429});
+ await q('redeem',{cookie:request.cookie,body:{},expected:409});
+ await q('inspect?request='+reqId,{expected:401});
+ await q('inspect?request='+reqId,{cookie:unverified.cookie,expected:403});
+ const inspect=(await q('inspect?request='+reqId,{cookie:alice.cookie})).data;
+ assert.equal(inspect.matchingNumber,number);assert.equal(inspect.requestDevice,'Windows');
+ await q('approve/options',{cookie:alice.cookie,body:{...fields,matchingNumber:number==='0000'?'0001':'0000'},expected:400});
+ const options=(await q('approve/options',{cookie:alice.cookie,body:fields})).data.options;
+ assert.equal(options.rpId,'diamondcloud.pages.dev');assert.equal(options.userVerification,'required');
+ await q('approve/options',{cookie:bob.cookie,body:fields,expected:409});
+ await q('approve/confirm',{cookie:bob.cookie,body:{...fields,credential:alice.k.assertion(options,{counter:2})},expected:400});
+ await q('approve/confirm',{cookie:alice.cookie,body:{...fields,credential:alice.k.assertion(options,{counter:2,uv:false})},expected:400});
+ await q('approve/confirm',{cookie:alice.cookie,body:{...fields,credential:alice.k.assertion(options,{counter:2,otherKey:true})},expected:400});
+ await q('approve/confirm',{cookie:alice.cookie,body:{...fields,credential:alice.k.assertion(options,{counter:2,origin:'https://evil.invalid'})},expected:400});
+ const verified=await q('approve/confirm',{cookie:alice.cookie,body:{...fields,credential:alice.k.assertion(options,{counter:2})}});
+ assert.deepEqual(verified.data,{ok:true,state:'approved'});assert.equal(verified.cookies.length,0);
+ await q('approve/confirm',{cookie:alice.cookie,body:{...fields,credential:alice.k.assertion(options,{counter:2})},expected:409});
+ await q('redeem',{body:{},expected:401});
+ await q('redeem',{cookie:'__Host-diamond-qr-requester='+randomBytes(32).toString('hex'),body:{},expected:401});
+ await new Promise(r=>setTimeout(r,2100));
+ const approved=(await q('status',{cookie:request.cookie})).data;assert.equal(approved.state,'approved');assert.ok(!JSON.stringify(approved).includes(alice.uid));
+ const redeemed=await q('redeem',{cookie:request.cookie,body:{}});
+ assert.deepEqual(redeemed.data,{ok:true});assert.equal(redeemed.cookies.length,2);assert.ok(redeemed.cookie.includes('__Secure-better-auth.session_token='));assert.match(redeemed.cookies[1],/Max-Age=0/);
+ assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:redeemed.cookie})).data.user.id,alice.uid);
+ const requesterTrust=(await call('/api/identity/trusted-device',{origin:identity,cookie:redeemed.cookie})).data;
+ assert.equal(requesterTrust.enrolled,false);
+ await q('inspect?request='+reqId,{cookie:redeemed.cookie,expected:403});
+ await q('redeem',{cookie:request.cookie,body:{},expected:409});
+ // Actual OAuth continuation from the new ordinary member session; no raw
+ // callback or destination is accepted/stored by the QR endpoints.
+ const verifier=randomBytes(32).toString('base64url'),clientId='xmc1CgdM5IByyuwAOFKOLPmvH6eBiyhc',redirectUri='https://diamondsite.pages.dev/?diamond_auth_callback=1';
+ const path='/api/auth/oauth2/authorize?'+new URLSearchParams({response_type:'code',client_id:clientId,redirect_uri:redirectUri,scope:'openid profile',state:'qr-fixture-state',code_challenge:b64(sha(verifier)),code_challenge_method:'S256'});
+ const authResponse=await worker.fetch(new Request(identity+path,{headers:{cookie:redeemed.cookie,accept:'application/json'}}),env);
+ const consentLocation=authResponse.headers.get('location')||(await authResponse.json()).url;
+ const consentUrl=new URL(consentLocation,identity);assert.equal(consentUrl.pathname,'/consent');
+ const keys=new Set(['sig','ba_param',...consentUrl.searchParams.getAll('ba_param')]);
+ const consent=await call('/api/auth/oauth2/consent',{origin:identity,cookie:redeemed.cookie,body:{accept:true,oauth_query:new URLSearchParams([...consentUrl.searchParams].filter(([k])=>keys.has(k))).toString()}});
+ const callback=new URL(consent.data.url);assert.equal(callback.origin,'https://diamondsite.pages.dev');assert.equal(callback.searchParams.get('state'),'qr-fixture-state');assert.ok(callback.searchParams.get('code'));
+ // Explicit deny and cancel, no account or token issued.
+ const denied=await q('start',{body:{}});
+ await q('deny',{cookie:bob.cookie,body:{requestId:denied.data.requestId,matchingNumber:denied.data.matchingNumber}});
+ assert.equal((await q('status',{cookie:denied.cookie})).data.state,'denied');
+ await q('redeem',{cookie:denied.cookie,body:{},expected:409});
+ const cancelled=await q('start',{body:{}});
+ await q('cancel',{cookie:cancelled.cookie,body:{}});
+ await q('redeem',{cookie:cancelled.cookie,body:{},expected:409});
+ const expired=await q('start',{body:{}});
+ sqlite.prepare('UPDATE identity_qr_request SET expires_ms=? WHERE request_id=?').run(Date.now()-1000,expired.data.requestId);
+ assert.equal((await q('status',{cookie:expired.cookie})).data.state,'expired');
+ await q('inspect?request='+expired.data.requestId,{cookie:alice.cookie,expected:409});
+ await q('redeem',{cookie:expired.cookie,body:{},expected:409});
+ // Approved request loses authority if approving session is revoked.
+ const stale=await q('start',{body:{}});
+ const staleFields={requestId:stale.data.requestId,matchingNumber:stale.data.matchingNumber};
+ const staleOptions=(await q('approve/options',{cookie:alice.cookie,body:staleFields})).data.options;
+ await q('approve/confirm',{cookie:alice.cookie,body:{...staleFields,credential:alice.k.assertion(staleOptions,{counter:3})}});
+ await call('/api/auth/sign-out',{origin:identity,cookie:alice.cookie,body:{}});
+ await q('redeem',{cookie:stale.cookie,body:{},expected:403});
+ const day=new Date().toISOString().slice(0,10);
+ sqlite.prepare("UPDATE identity_qr_budget SET count=ceiling WHERE scope='qr-global-start' AND day=?").run(day);
+ const count=sqlite.prepare('SELECT COUNT(*) AS n FROM identity_qr_request').get().n;
+ await q('start',{body:{},expected:429});assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM identity_qr_request').get().n,count);
+ console.log('PASS: genuine native trusted devices, opaque QR reference and separate requester proof, matching number, signed UV approval, one-use ordinary signed session, safe OAuth continuation, deny/cancel/expiry/revocation and quotas; no external provider.');
+}finally{globalThis.fetch=originalFetch;sqlite?.close();await rm(dir,{recursive:true,force:true});}
+
