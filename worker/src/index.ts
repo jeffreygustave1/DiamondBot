@@ -442,7 +442,7 @@ export default {
         send:env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1'?createBrevoEmailAliasSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}):null,
         getSession:()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}),password:authContext.password,nativeVerified:nativeFirst.nativeVerified});
     }
-    if (url.pathname === '/api/identity/account/devices' || /^\/api\/identity\/account\/devices\/(remove|lock|unlock)$/.test(url.pathname)) {
+    if (url.pathname === '/api/identity/account/devices' || /^\/api\/identity\/account\/devices\/(remove|lock|unlock|rename)$/.test(url.pathname)) {
       const authContext=await auth.$context;
       return handleManagedDevices(request,{origin:env.APP_ORIGIN,db:env.DB,enabled:env.DIAMOND_MANAGED_DEVICES_ENABLED==='1',secret:env.DIAMOND_MANAGED_DEVICE_SECRET,
         getSession:()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}),password:authContext.password,nativeVerified:nativeFirst.nativeVerified});
