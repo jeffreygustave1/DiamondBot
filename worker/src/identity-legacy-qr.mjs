@@ -45,14 +45,14 @@ export function createLegacyQr({db,enabled=false,secret,send,now=()=>Date.now()}
   if(!configured||!await verifiedLegacy(uid))return null;
   return await db.prepare('SELECT q.credential_id,q.credential_key,q.credential_counter,q.policy_epoch FROM identity_legacy_qr_passkey q JOIN identity_signin_policy p ON p.user_id=q.user_id AND p.epoch=q.policy_epoch WHERE q.user_id=?').bind(uid).first();
  }
- const liveTrust="EXISTS(SELECT 1 FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy p ON p.user_id=t.user_id JOIN user u ON u.id=t.user_id AND u.emailVerified=1 WHERE t.user_id=? AND t.session_id=? AND p.epoch=? AND u.email=? AND datetime(s.expiresAt)>datetime(?))";
+ const liveTrust="EXISTS(SELECT 1 FROM identity_active_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy p ON p.user_id=t.user_id JOIN user u ON u.id=t.user_id AND u.emailVerified=1 WHERE t.user_id=? AND t.session_id=? AND p.epoch=? AND u.email=? AND datetime(s.expiresAt)>datetime(?))";
  const trustArgs=(owner,t)=>[owner.uid,owner.sid,owner.epoch,owner.email,new Date(t).toISOString()];
  async function ownerOf(auth){
   const session=await auth.api.getSession({headers:auth.request.headers,query:{disableCookieCache:true}});
   const uid=session?.user?.id,sid=session?.session?.id,email=session?.user?.email;
   if(typeof uid!=='string'||typeof sid!=='string'||session?.session?.userId!==uid)fail('AUTHENTICATION_REQUIRED',401);
   if(!emailOk(email)||session.user.emailVerified!==true||!await verifiedLegacy(uid))return {uid,sid,email,eligible:false,trusted:false};
-  const trust=await db.prepare('SELECT p.epoch FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy p ON p.user_id=t.user_id WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)').bind(uid,sid,new Date(now()).toISOString()).first();
+  const trust=await db.prepare('SELECT p.epoch FROM identity_active_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy p ON p.user_id=t.user_id WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)').bind(uid,sid,new Date(now()).toISOString()).first();
   return {uid,sid,email,username:session.user.username,name:session.user.name,eligible:true,trusted:!!trust,epoch:trust?.epoch};
  }
  async function passwordProof(auth,owner,password){

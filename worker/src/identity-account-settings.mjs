@@ -14,7 +14,7 @@ const validPassword=s=>typeof s==="string"&&s.length>=1&&s.length<=128;
 const validNewPassword=s=>validPassword(s)&&s.length>=12;
 const verifiedBackup=u=>[1,true].includes(u.emailVerified)&&typeof u.email==="string"&&!/@(?:identity\.diamond\.invalid|diamond\.com)$/i.test(u.email);
 const LIVE="SELECT 1 FROM session WHERE id=? AND userId=? AND datetime(expiresAt)>datetime(?)";
-const TRUST="SELECT 1 FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)";
+const TRUST="SELECT 1 FROM identity_active_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)";
 async function mac(secret,...parts){const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);return hex(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(JSON.stringify(parts))));}
 async function codeFor(secret,row){return String(BigInt("0x"+await mac(secret,"account-password-change-mail-v1",row.id,row.user_id,row.session_id,row.password_stamp,row.policy_epoch))%1000000n).padStart(6,"0");}
 async function bodyOf(request){
@@ -51,7 +51,7 @@ export async function handleAccountSettings(request,{origin,db,getSession,passwo
   if(!user)return err("SIGN_IN_REQUIRED",401);
   const native=await nativeVerified(uid),backup=verifiedBackup(user);
   if(!native&&!backup)return err("VERIFIED_ACCOUNT_REQUIRED",403);
-  const enrolled=await db.prepare("SELECT t.created_ms FROM identity_trusted_session t WHERE t.user_id=? AND t.session_id=? AND EXISTS("+TRUST+")").bind(uid,sid,uid,sid,stamp).first();
+  const enrolled=await db.prepare("SELECT t.created_ms FROM identity_active_trusted_session t WHERE t.user_id=? AND t.session_id=? AND EXISTS("+TRUST+")").bind(uid,sid,uid,sid,stamp).first();
   const trusted=!!enrolled,preexisting=trusted&&enrolled.created_ms<=t-60000;
   const policy=await db.prepare("SELECT epoch FROM identity_signin_policy WHERE user_id=?").bind(uid).first();
   const epoch=policy?.epoch??-1;
@@ -59,13 +59,13 @@ export async function handleAccountSettings(request,{origin,db,getSession,passwo
   const proof=nativeKey&&policy?"passkey":backup&&preexisting&&policy?"security-mail":"trust-required";
   const credential=async()=>await db.prepare("SELECT id,password FROM account WHERE userId=? AND providerId='credential'").bind(uid).first();
   if(action==="settings"&&request.method==="GET"){
-   const data=(await db.prepare("SELECT t.session_id,t.created_ms,s.expiresAt FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND datetime(s.expiresAt)>datetime(?) ORDER BY t.created_ms DESC LIMIT 20").bind(uid,stamp).all()).results||[];
+   const data=(await db.prepare("SELECT t.session_id,t.created_ms,s.expiresAt FROM identity_active_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND datetime(s.expiresAt)>datetime(?) ORDER BY t.created_ms DESC LIMIT 20").bind(uid,stamp).all()).results||[];
    const devices=await Promise.all(data.map(async r=>({id:await mac(secret,"account-device-id-v1",uid,r.session_id),current:r.session_id===sid,label:r.session_id===sid?"Current device":"Trusted device",createdAt:iso(r.created_ms),expiresAt:r.expiresAt})));
    return json({account:{name:user.name,diamondId:user.username??null,nativeVerified:!!native,backupEmailVerified:backup,...(backup?{backupEmail:user.email}:{})},devices,password:{changeAvailable:proof!=="trust-required",proof},phone:{linked:false,verificationAvailable:false}});
   }
   if(action==="password/inbox"&&request.method==="GET"){
    if(!preexisting||!backup||native)return err("TRUSTED_DEVICE_REQUIRED",403);
-   const rows=(await db.prepare("SELECT c.* FROM identity_account_password_change c JOIN session s ON s.id=c.session_id AND s.userId=c.user_id WHERE c.user_id=? AND c.proof='security-mail' AND c.state='pending' AND c.expires_ms>? AND c.attempts<5 AND c.policy_epoch=? AND datetime(s.expiresAt)>datetime(?) AND c.created_ms>=? AND (c.session_id<>? OR NOT EXISTS(SELECT 1 FROM identity_trusted_session other JOIN session os ON os.id=other.session_id AND os.userId=other.user_id WHERE other.user_id=c.user_id AND other.session_id<>c.session_id AND other.created_ms<=c.created_ms-60000 AND datetime(os.expiresAt)>datetime(?))) ORDER BY c.created_ms DESC LIMIT 3").bind(uid,t,epoch,stamp,enrolled.created_ms+60000,sid,stamp).all()).results||[];
+   const rows=(await db.prepare("SELECT c.* FROM identity_account_password_change c JOIN session s ON s.id=c.session_id AND s.userId=c.user_id WHERE c.user_id=? AND c.proof='security-mail' AND c.state='pending' AND c.expires_ms>? AND c.attempts<5 AND c.policy_epoch=? AND datetime(s.expiresAt)>datetime(?) AND c.created_ms>=? AND (c.session_id<>? OR NOT EXISTS(SELECT 1 FROM identity_active_trusted_session other JOIN session os ON os.id=other.session_id AND os.userId=other.user_id WHERE other.user_id=c.user_id AND other.session_id<>c.session_id AND other.created_ms<=c.created_ms-60000 AND datetime(os.expiresAt)>datetime(?))) ORDER BY c.created_ms DESC LIMIT 3").bind(uid,t,epoch,stamp,enrolled.created_ms+60000,sid,stamp).all()).results||[];
    const account=await credential();if(!account?.password)return json({messages:[]});
    const current=await mac(secret,"account-password-stamp-v1",account.password);
    const messages=[];
@@ -92,7 +92,7 @@ export async function handleAccountSettings(request,{origin,db,getSession,passwo
    // Keep the actual currently trusted session; no link removal can strand the owner.
    if(!trusted||!policy)return err("TRUSTED_DEVICE_REQUIRED",403);
    const actionId=await reserve(db,uid,"device",t);if(!actionId)return err("TRY_LATER",429);
-   const rows=(await db.prepare("SELECT t.session_id FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND datetime(s.expiresAt)>datetime(?) LIMIT 20").bind(uid,stamp).all()).results||[];
+   const rows=(await db.prepare("SELECT t.session_id FROM identity_active_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND datetime(s.expiresAt)>datetime(?) LIMIT 20").bind(uid,stamp).all()).results||[];
    let target=null;for(const r of rows)if(eql(body.deviceId,await mac(secret,"account-device-id-v1",uid,r.session_id)))target=r.session_id;
    if(!target||target===sid)return err("KEEP_CURRENT_DEVICE",409);
    // Revoke only the owned target; advance policy epoch to invalidate outstanding

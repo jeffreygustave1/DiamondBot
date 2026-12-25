@@ -73,14 +73,14 @@ export function createQrSignIn({db,enabled=false,secret,nativeVerified=async()=>
   if(!native&&!legacy)fail('TRUSTED_DEVICE_REQUIRED',403);
   const kind=native?'native':'legacy';
   const join=native?'JOIN identity_native_account n ON n.user_id=t.user_id':'JOIN identity_legacy_qr_passkey n ON n.user_id=t.user_id AND n.policy_epoch=p.epoch JOIN user u ON u.id=t.user_id AND u.emailVerified=1';
-  const row=await db.prepare("SELECT t.session_id,p.epoch,n.credential_id,n.credential_key,n.credential_counter FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy p ON p.user_id=t.user_id "+join+" WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)").bind(uid,sid,new Date(now()).toISOString()).first();
+  const row=await db.prepare("SELECT t.session_id,p.epoch,n.credential_id,n.credential_key,n.credential_counter FROM identity_active_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy p ON p.user_id=t.user_id "+join+" WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)").bind(uid,sid,new Date(now()).toISOString()).first();
   if(!row)fail('TRUSTED_DEVICE_REQUIRED',403);return {uid,sid,kind,...row};
  }
  async function requireMatch(fields,row){
   if(typeof fields.matchingNumber!=='string'||!/^\d{4}$/.test(fields.matchingNumber)||!equal(fields.matchingNumber,await numberFor(row.request_id)))fail('INVALID_REQUEST');
  }
  const credentialTable=kind=>kind==='legacy'?'identity_legacy_qr_passkey':'identity_native_account';
- const liveTrustSql=kind=>"EXISTS(SELECT 1 FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy p ON p.user_id=t.user_id "+(kind==='legacy'?'JOIN identity_legacy_qr_passkey n ON n.user_id=t.user_id AND n.policy_epoch=p.epoch JOIN user u ON u.id=t.user_id AND u.emailVerified=1':'JOIN identity_native_account n ON n.user_id=t.user_id')+" WHERE t.user_id=? AND t.session_id=? AND p.epoch=? AND n.credential_id=? AND datetime(s.expiresAt)>datetime(?))";
+ const liveTrustSql=kind=>"EXISTS(SELECT 1 FROM identity_active_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy p ON p.user_id=t.user_id "+(kind==='legacy'?'JOIN identity_legacy_qr_passkey n ON n.user_id=t.user_id AND n.policy_epoch=p.epoch JOIN user u ON u.id=t.user_id AND u.emailVerified=1':'JOIN identity_native_account n ON n.user_id=t.user_id')+" WHERE t.user_id=? AND t.session_id=? AND p.epoch=? AND n.credential_id=? AND datetime(s.expiresAt)>datetime(?))";
  const liveTrustArgs=(owner,t)=>[owner.uid,owner.sid,owner.epoch,owner.credential_id,new Date(t).toISOString()];
  async function handle(request,getSession){
   if(!configured)return json({error:'QR_UNAVAILABLE'},503);

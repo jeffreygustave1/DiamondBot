@@ -42,8 +42,8 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,backupSend,pu
  const configured=enabled&&typeof secret==='string'&&secret.length>=32;
  let permittedUser=null,permittedPurpose='signin',permittedEpoch=null; // only this request's actual successful challenge can grant session creation.
  const policy=async id=>await db.prepare('SELECT user_id,epoch FROM identity_signin_policy WHERE user_id=?').bind(id).first();
- const trusted=async (uid,sid)=>await db.prepare('SELECT t.session_id FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)').bind(uid,sid,new Date(now()).toISOString()).first();
- const anyTrusted=async uid=>await db.prepare('SELECT t.session_id FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND datetime(s.expiresAt)>datetime(?) LIMIT 1').bind(uid,new Date(now()).toISOString()).first();
+ const trusted=async (uid,sid)=>await db.prepare('SELECT t.session_id FROM identity_active_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)').bind(uid,sid,new Date(now()).toISOString()).first();
+ const anyTrusted=async uid=>await db.prepare('SELECT t.session_id FROM identity_active_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND datetime(s.expiresAt)>datetime(?) LIMIT 1').bind(uid,new Date(now()).toISOString()).first();
  // Only called after a real, one-use internal Mail or QR proof issued this
  // exact session. The D1 statement serializes the cap + owner/epoch checks.
  const addProvenTrust=async (uid,sid,epoch)=>{

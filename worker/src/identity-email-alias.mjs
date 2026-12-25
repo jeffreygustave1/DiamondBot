@@ -27,7 +27,7 @@ const internalCode=async(secret,r)=>String(BigInt("0x"+await mac(secret,"diamond
 const codeHash=(secret,row,code)=>mac(secret,"diamond-email-alias-delivery-code-v1",row.id,row.user_id,row.session_id,row.lookup_hash,code);
 const newCode=()=>{const v=new Uint32Array(1);do{crypto.getRandomValues(v)}while(v[0]>=4294000000);return String(v[0]%1000000).padStart(6,"0");};
 const LIVE="SELECT 1 FROM session WHERE id=? AND userId=? AND datetime(expiresAt)>datetime(?)";
-const TRUST="SELECT 1 FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)";
+const TRUST="SELECT 1 FROM identity_active_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)";
 const SNAPSHOT="((? IS NULL AND NOT EXISTS(SELECT 1 FROM identity_verified_email_alias WHERE user_id=?)) OR EXISTS(SELECT 1 FROM identity_verified_email_alias WHERE user_id=? AND lookup_hash=?))";
 const snap=(hash,uid)=>[hash,uid,uid,hash];
 const COLLISION="NOT EXISTS(SELECT 1 FROM user WHERE lower(trim(email))=? COLLATE BINARY) AND NOT EXISTS(SELECT 1 FROM identity_verified_email_alias WHERE email_normalized=? AND user_id<>?)";
@@ -82,7 +82,7 @@ export async function handleEmailAlias(request,{origin,db,enabled=false,secret,s
   const native=!!await nativeVerified(uid),backup=[true,1].includes(user?.emailVerified)&&!!normalizeAliasEmail(user?.email);
   if(!user||!native&&!backup)return fail("VERIFIED_ACCOUNT_REQUIRED",403);
   const policy=await db.prepare("SELECT epoch FROM identity_signin_policy WHERE user_id=?").bind(uid).first(),epoch=policy?.epoch??-1;
-  const enrolled=await db.prepare("SELECT t.created_ms FROM identity_trusted_session t WHERE t.user_id=? AND t.session_id=? AND EXISTS("+TRUST+")").bind(uid,sid,uid,sid,stamp).first(),trusted=!!enrolled&&enrolled.created_ms<=t-60000;
+  const enrolled=await db.prepare("SELECT t.created_ms FROM identity_active_trusted_session t WHERE t.user_id=? AND t.session_id=? AND EXISTS("+TRUST+")").bind(uid,sid,uid,sid,stamp).first(),trusted=!!enrolled&&enrolled.created_ms<=t-60000;
   const nativeKey=native?await db.prepare("SELECT credential_id,credential_key,credential_counter FROM identity_native_account WHERE user_id=?").bind(uid).first():null;
   const proof=nativeKey&&policy?"passkey":backup&&trusted&&policy?"security-mail":"trust-required";
   const alias=await db.prepare("SELECT email_normalized,lookup_hash FROM identity_verified_email_alias WHERE user_id=?").bind(uid).first();
@@ -92,7 +92,7 @@ export async function handleEmailAlias(request,{origin,db,enabled=false,secret,s
    if(!trusted||native||!backup||!policy)return fail("TRUSTED_DEVICE_REQUIRED",403);
    const account=await credential();if(!account?.password)return json({messages:[]});
    const pwdStamp=await passwordStamp(secret,account.password);
-   const rows=(await db.prepare("SELECT c.* FROM identity_email_alias_challenge c JOIN session s ON s.id=c.session_id AND s.userId=c.user_id WHERE c.user_id=? AND c.proof='security-mail' AND c.state='pending' AND c.expires_ms>? AND c.attempts<5 AND c.policy_epoch=? AND c.password_stamp=? AND datetime(s.expiresAt)>datetime(?) AND c.created_ms>=? AND (c.session_id<>? OR NOT EXISTS(SELECT 1 FROM identity_trusted_session o JOIN session os ON os.id=o.session_id AND os.userId=o.user_id WHERE o.user_id=c.user_id AND o.session_id<>c.session_id AND o.created_ms<=c.created_ms-60000 AND datetime(os.expiresAt)>datetime(?))) ORDER BY c.created_ms DESC LIMIT 3").bind(uid,t,epoch,pwdStamp,stamp,enrolled.created_ms+60000,sid,stamp).all()).results||[];
+   const rows=(await db.prepare("SELECT c.* FROM identity_email_alias_challenge c JOIN session s ON s.id=c.session_id AND s.userId=c.user_id WHERE c.user_id=? AND c.proof='security-mail' AND c.state='pending' AND c.expires_ms>? AND c.attempts<5 AND c.policy_epoch=? AND c.password_stamp=? AND datetime(s.expiresAt)>datetime(?) AND c.created_ms>=? AND (c.session_id<>? OR NOT EXISTS(SELECT 1 FROM identity_active_trusted_session o JOIN session os ON os.id=o.session_id AND os.userId=o.user_id WHERE o.user_id=c.user_id AND o.session_id<>c.session_id AND o.created_ms<=c.created_ms-60000 AND datetime(os.expiresAt)>datetime(?))) ORDER BY c.created_ms DESC LIMIT 3").bind(uid,t,epoch,pwdStamp,stamp,enrolled.created_ms+60000,sid,stamp).all()).results||[];
    const messages=[];
    for(const row of rows){
     if(row.inbox_session_id&&row.inbox_session_id!==sid)continue;

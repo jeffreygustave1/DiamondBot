@@ -39,7 +39,7 @@ try{
  const pushEcdh=createECDH('prime256v1'),pushPublic=pushEcdh.generateKeys(),pushAuth=randomBytes(16),pushEndpoint='https://web.push.apple.com/NATIVE-SYNTHETIC-ONLY';
  const subscription={endpoint:pushEndpoint,expirationTime:null,keys:{p256dh:b64(pushPublic),auth:b64(pushAuth)}};
  const tasks=[];let deliveries=0,mailDeliveries=0,legacyOTP=null;
- const env={DB:wrap(sqlite),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_FULL_ID_REQUIRED:'1',DIAMOND_ACCOUNT_SETTINGS_ENABLED:'1',DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER:{limit:async()=>({success:true})},DIAMOND_ACCOUNT_SETTINGS_SECRET:randomBytes(32).toString('hex'),DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(vapidJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:cloud,DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})}};
+ const env={DB:wrap(sqlite),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_FULL_ID_REQUIRED:'1',DIAMOND_ACCOUNT_SETTINGS_ENABLED:'1',DIAMOND_MANAGED_DEVICES_ENABLED:'1',DIAMOND_MANAGED_DEVICE_SECRET:randomBytes(32).toString('hex'),DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER:{limit:async()=>({success:true})},DIAMOND_ACCOUNT_SETTINGS_SECRET:randomBytes(32).toString('hex'),DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(vapidJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:cloud,DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})}};
  globalThis.fetch=async(input,init)=>{
   if(String(input)==='https://api.brevo.com/v3/smtp/email'){
    const payload=JSON.parse(init.body);assert.equal(payload.to[0].email,'legacyfixture@example.invalid');
@@ -181,6 +181,27 @@ try{
  await call("/api/identity/sign-in-requests",{cookie:legacyC.cookie,origin:identity,expected:403});
  await call("/api/identity/trusted-device/enroll/request",{cookie:legacyC.cookie,origin:identity,body:{},expected:403});
  assert.equal(legacyOTP,legacyBackupBefore);
+ const managed='devices';
+ const allLegacy=(await get(managed,l)).data;
+ const bLegacy=(await get(managed,l2)).data.devices.find(d=>d.current);
+ const cLegacy=(await get(managed,legacyC.cookie)).data.devices.find(d=>d.current);
+ const nativeHandle=(await get(managed,a)).data.devices.find(d=>d.current).id;
+ assert.equal(allLegacy.devices.length,3);assert.equal(allLegacy.managementAvailable,true);
+ assert.ok(bLegacy.trusted&&!bLegacy.locked);assert.ok(!cLegacy.trusted&&!cLegacy.locked);
+ await post(managed+'/lock',l,{deviceId:nativeHandle,currentPassword:password},400);
+ await post(managed+'/lock',legacyC.cookie,{deviceId:bLegacy.id,currentPassword:password},403);
+ assert.deepEqual((await post(managed+'/lock',l,{deviceId:bLegacy.id,currentPassword:password})).data,{ok:true});
+ await call('/api/auth/get-session',{origin:identity,cookie:l2,expected:423});
+ await call('/api/identity/sign-in-requests',{origin:identity,cookie:l2,expected:401});
+ await post(managed+'/unlock',l2,{deviceId:bLegacy.id,currentPassword:password},401);
+ sqlite.prepare("UPDATE identity_managed_device_attempt SET created_ms=created_ms-6000").run();
+ assert.deepEqual((await post(managed+'/unlock',l,{deviceId:bLegacy.id,currentPassword:password})).data,{ok:true});
+ assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:l2})).data.user.id,luid);
+ sqlite.prepare("UPDATE identity_managed_device_attempt SET created_ms=created_ms-6000").run();
+ assert.deepEqual((await post(managed+'/remove',l,{deviceId:cLegacy.id,currentPassword:password})).data,{ok:true});
+ assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:legacyC.cookie})).data,null);
+ assert.ok((await get(managed,l)).data.devices.every(d=>d.trusted));
+
  assert.equal((await get("settings",l)).data.devices.length,2);
 
  const change=(await post("password/start",l,{currentPassword:password})).data;

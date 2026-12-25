@@ -18,6 +18,7 @@ import { createBrevoRecoverySender, handleIdentityRecovery } from './identity-re
 import { createBrevoIdRecoverySender, handleIdRecovery } from './identity-id-recovery.mjs';
 import { preparePublicPasswordSignIn } from './identity-signin-identifier.mjs';
 import { handleProfilePhoto } from './identity-profile-photo.mjs';
+import { handleManagedDevices, lockedDeviceCookie } from './identity-managed-devices.mjs';
 import { handleAccountSettings } from './identity-account-settings.mjs';
 import { createVerifiedEmailAliasLookup, createBrevoEmailAliasSender, handleEmailAlias } from './identity-email-alias.mjs';
 
@@ -35,6 +36,8 @@ interface Env {
   DIAMOND_OTP_SECRET?: string;
   DIAMOND_FULL_ID_REQUIRED?: string;
   DIAMOND_ACCOUNT_SETTINGS_ENABLED?: string;
+  DIAMOND_MANAGED_DEVICES_ENABLED?: string;
+  DIAMOND_MANAGED_DEVICE_SECRET?: string;
   DIAMOND_ACCOUNT_SETTINGS_SECRET?: string;
   DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER?: {limit(input:{key:string}):Promise<{success:boolean}>};
   DIAMOND_EMAIL_ALIAS_ENABLED?: string;
@@ -95,18 +98,17 @@ function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSign
     database: env.DB,
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.APP_ORIGIN,
-    // Short-lived signed cache reduces repeat D1 session reads while keeping
-    // revocation delay bounded to one minute. Sensitive auth flows can force
-    // a fresh database check with disableCookieCache.
+    // Always check the issuer session; a stale signed cache must not bypass
+    // managed-device locking or revocation, including during flag rollback.
     session: {
       cookieCache: {
-        enabled: env.DIAMOND_TRUSTED_SIGNIN_ENABLED !== '1' && env.DIAMOND_NATIVE_FIRST_ENABLED !== '1',
+        enabled: false,
         maxAge: 60,
         strategy: 'compact',
       },
     },
     trustedOrigins: [env.APP_ORIGIN, ...(env.DIAMOND_NATIVE_FIRST_ENABLED==='1'?['https://diamondcloud.pages.dev']:[]), 'https://diamondchat.pages.dev', 'https://diamondsite.pages.dev', 'https://diamond-lounge.pages.dev', 'https://diamondlux.pages.dev'],
-    disabledPaths: ['/token','/change-password','/set-password'],
+    disabledPaths: ['/token','/change-password','/set-password','/list-sessions','/revoke-session','/revoke-sessions','/revoke-other-sessions'],
     plugins: [
       trustedSignin.plugin,
       nativeFirst.plugin,
@@ -196,6 +198,9 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     try {
     const url = new URL(request.url);
+    if(url.pathname==='/api/auth/get-session'&&await lockedDeviceCookie(request,env.DB,env.DIAMOND_MANAGED_DEVICE_SECRET))
+      return Response.json({error:'DEVICE_LOCKED'},{status:423,headers:{'cache-control':'no-store'}});
+
     if (url.pathname === '/api/identity/recovery/id/request' || url.pathname === '/api/identity/recovery/id/capability') {
       const sender=env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1'?createBrevoIdRecoverySender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}):null;
       const resolveEmailAlias=createVerifiedEmailAliasLookup({db:env.DB,enabled:env.DIAMOND_EMAIL_ALIAS_ENABLED==='1',secret:env.DIAMOND_EMAIL_ALIAS_SECRET});
@@ -384,7 +389,7 @@ export default {
       if(!ip||ip.length>64)return Response.json({error:'MAIL_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
       if(!(await env.DIAMOND_MAIL_EDGE_LIMITER.limit({key:ip})).success)return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
-    if(url.pathname.startsWith('/api/identity/account/')&&(env.DIAMOND_ACCOUNT_SETTINGS_ENABLED==='1'||env.DIAMOND_EMAIL_ALIAS_ENABLED==='1')){
+    if(url.pathname.startsWith('/api/identity/account/')&&(env.DIAMOND_ACCOUNT_SETTINGS_ENABLED==='1'||env.DIAMOND_EMAIL_ALIAS_ENABLED==='1'||env.DIAMOND_MANAGED_DEVICES_ENABLED==='1')){
       const ip=request.headers.get('cf-connecting-ip');
       if(!ip||ip.length>64||typeof env.DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER?.limit!=='function')return Response.json({error:'ACCOUNT_SETTINGS_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
       const lane=request.method==='GET'?'read':'write';
@@ -435,6 +440,11 @@ export default {
       const authContext=await auth.$context;
       return handleEmailAlias(request,{origin:env.APP_ORIGIN,db:env.DB,enabled:env.DIAMOND_EMAIL_ALIAS_ENABLED==='1',secret:env.DIAMOND_EMAIL_ALIAS_SECRET,
         send:env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1'?createBrevoEmailAliasSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}):null,
+        getSession:()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}),password:authContext.password,nativeVerified:nativeFirst.nativeVerified});
+    }
+    if (url.pathname === '/api/identity/account/devices' || /^\/api\/identity\/account\/devices\/(remove|lock|unlock)$/.test(url.pathname)) {
+      const authContext=await auth.$context;
+      return handleManagedDevices(request,{origin:env.APP_ORIGIN,db:env.DB,enabled:env.DIAMOND_MANAGED_DEVICES_ENABLED==='1',secret:env.DIAMOND_MANAGED_DEVICE_SECRET,
         getSession:()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}),password:authContext.password,nativeVerified:nativeFirst.nativeVerified});
     }
     if (url.pathname.startsWith('/api/identity/account/')) {
