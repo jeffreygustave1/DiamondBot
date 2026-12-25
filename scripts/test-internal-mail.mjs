@@ -143,4 +143,3 @@ try{
  await m('session',{cookie:alice.cookie,expected:429});
  console.log('PASS: two genuine signed native/email-verified accounts, encrypted isolated DIAMOND internal delivery, drafts and idempotent send, folders, owner isolation, verified recipient and quota rollback, no external mail.');
 }finally{globalThis.fetch=originalFetch;ids?.close();mail?.close();await rm(dir,{recursive:true,force:true});}
-

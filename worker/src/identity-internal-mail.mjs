@@ -266,4 +266,3 @@ export function createInternalMail({db,identityDb,secret,enabled=false,nativeVer
  }
  return {handle};
 }
-

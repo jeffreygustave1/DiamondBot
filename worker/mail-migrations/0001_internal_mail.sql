@@ -50,4 +50,3 @@ CREATE TABLE IF NOT EXISTS internal_mail_budget (
  PRIMARY KEY(scope,day), CONSTRAINT mail_daily_budget CHECK(count BETWEEN 0 AND ceiling AND ceiling BETWEEN 1 AND 3000)
 );
 CREATE INDEX IF NOT EXISTS internal_mail_budget_day ON internal_mail_budget(day);
-
