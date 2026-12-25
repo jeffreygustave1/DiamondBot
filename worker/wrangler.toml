@@ -43,3 +43,18 @@ namespace_id = "2026122503"
   [ratelimits.simple]
   limit = 40
   period = 60
+
+# DIAMOND internal mail: isolated D1, never shared identity storage.
+# Feature stays disabled unless server secret and explicit flag are provisioned.
+[[d1_databases]]
+binding = "MAIL_DB"
+database_name = "diamondmail-internal"
+database_id = "3bf497d8-be42-4086-9ea2-f86729484a90"
+migrations_dir = "mail-migrations"
+
+[[ratelimits]]
+name = "DIAMOND_MAIL_EDGE_LIMITER"
+namespace_id = "2026122504"
+  [ratelimits.simple]
+  limit = 60
+  period = 60

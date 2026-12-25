@@ -6,6 +6,7 @@ import { handleSiteRoutes } from './sites';
 import { handleWidgetRoutes } from './widget';
 import { handleLoungeRoutes } from './lounge';
 import { getWatchCatalog } from './watch-catalog';
+import { createInternalMail, mailKeyReady } from './identity-internal-mail.mjs';
 import { createNativeFirst, nativePlaceholder } from './identity-native-first.mjs';
 import { createTrustedSigninPush } from './identity-trusted-push.mjs';
 import { createTrustedSignIn } from './identity-trusted-signin.mjs';
@@ -16,6 +17,10 @@ import { handleProfilePhoto } from './identity-profile-photo.mjs';
 
 interface Env {
   DB: D1Database;
+  MAIL_DB?: D1Database;
+  DIAMOND_INTERNAL_MAIL_ENABLED?: string;
+  DIAMOND_MAIL_SECRET?: string;
+  DIAMOND_MAIL_EDGE_LIMITER?: {limit(input:{key:string}):Promise<{success:boolean}>};
   AI?: { run(model: string, input: { messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>; max_tokens: number; temperature: number }): Promise<unknown> };
   BETTER_AUTH_SECRET: string;
   APP_ORIGIN: string;
@@ -309,6 +314,14 @@ export default {
       const limited=await env.DIAMOND_NATIVE_FIRST_RATE_LIMITER.limit({key:ip});
       if(!limited.success)return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
+    const internalMailPath=/^\/api\/identity\/mail\/(session|mailboxes|messages|messages\/[a-f0-9-]{36}(?:\/(body|send))?|drafts|drafts\/[a-f0-9-]{36})$/i.test(url.pathname);
+    if(url.pathname.startsWith('/api/identity/mail/')&&!internalMailPath)return Response.json({error:'NOT_FOUND'},{status:404,headers:{'cache-control':'no-store'}});
+    if(internalMailPath){
+      if(env.DIAMOND_INTERNAL_MAIL_ENABLED!=='1'||!env.MAIL_DB||env.MAIL_DB===env.DB||!mailKeyReady(env.DIAMOND_MAIL_SECRET)||typeof env.DIAMOND_MAIL_EDGE_LIMITER?.limit!=='function')return Response.json({error:'MAIL_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      const ip=request.headers.get('cf-connecting-ip');
+      if(!ip||ip.length>64)return Response.json({error:'MAIL_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      if(!(await env.DIAMOND_MAIL_EDGE_LIMITER.limit({key:ip})).success)return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
+    }
     const nativeFirst=createNativeFirst({db:env.DB,enabled:env.DIAMOND_NATIVE_FIRST_ENABLED==='1'&&env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1'&&typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET==='string'&&env.DIAMOND_TRUSTED_SIGNIN_SECRET.length>=32&&typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit==='function',secret:env.DIAMOND_NATIVE_FIRST_SECRET,authOrigin:env.APP_ORIGIN});
     const trustedPush = createTrustedSigninPush({db:env.DB,nativeEnabled:env.DIAMOND_NATIVE_FIRST_ENABLED==='1',
       enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1' && env.DIAMOND_TRUSTED_PUSH_ENABLED==='1',
@@ -320,6 +333,10 @@ export default {
       send:env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1' ? createBrevoVerificationSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}) : null,
     });
     const auth = createAuth(env,trustedSignin,nativeFirst);
+    if(internalMailPath) {
+      const mail=createInternalMail({db:env.MAIL_DB,identityDb:env.DB,enabled:env.DIAMOND_INTERNAL_MAIL_ENABLED==='1',secret:env.DIAMOND_MAIL_SECRET,nativeVerified:nativeFirst.nativeVerified});
+      return mail.handle(request,()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}));
+    }
     if(nativePath) {
       if(/^\/api\/auth\/diamond-native\//.test(url.pathname)) {
         const response=await auth.handler(request);const headers=new Headers(response.headers);headers.set('cache-control','no-store');return new Response(response.body,{status:response.status,headers});
