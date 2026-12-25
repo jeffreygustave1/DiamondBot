@@ -5,6 +5,9 @@ on:
     paths:
       - 'scripts/cloud-identity-canary.sh'
       - 'scripts/test-cloud-identity-canary.mjs'
+      - 'scripts/test-cloud-identity-browser.mjs'
+      - 'worker/src/cloud-canary-continuation.ts'
+      - 'worker/src/index.ts'
       - '.github/workflows/cloud-identity-canary.yml'
   workflow_dispatch:
 permissions:
