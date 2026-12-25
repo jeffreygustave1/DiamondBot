@@ -7,7 +7,7 @@ CREATE TABLE identity_native_bootstrap_grant (
 -- bootstrap session. That session token is never shared with the browser.
 CREATE TRIGGER identity_native_block_direct_session BEFORE INSERT ON session
 WHEN EXISTS(SELECT 1 FROM user WHERE id=NEW.userId AND lower(email) LIKE '%@identity.diamond.invalid')
- AND NOT EXISTS(SELECT 1 FROM identity_native_bootstrap_grant WHERE token=NEW.token AND user_id=NEW.userId AND expires_ms>CAST(strftime('%s','now') AS INTEGER)*1000)
+ AND NOT EXISTS(SELECT 1 FROM identity_native_bootstrap_grant WHERE token=NEW.token AND user_id=NEW.userId AND expires_ms>CAST(strftime('%s','now') AS INTEGER)*1000 AND (purpose<>'bootstrap' OR NOT EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=NEW.userId)))
  AND NOT EXISTS(SELECT 1 FROM identity_session_grant g JOIN identity_native_account n ON n.user_id=g.user_id JOIN identity_signin_policy p ON p.user_id=g.user_id AND p.epoch=g.policy_epoch WHERE g.token=NEW.token AND g.user_id=NEW.userId AND g.expires_ms>CAST(strftime('%s','now') AS INTEGER)*1000)
 BEGIN SELECT RAISE(ABORT,'native device proof required'); END;
 CREATE TRIGGER identity_native_consume_bootstrap_grant AFTER INSERT ON session
@@ -58,3 +58,7 @@ CREATE TABLE identity_native_rate (
  bucket TEXT NOT NULL, window INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(bucket,window)
 );
 CREATE INDEX identity_native_rate_window ON identity_native_rate(window);
+
+CREATE TABLE identity_native_start_budget (
+ bucket TEXT NOT NULL, day TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(bucket,day)
+);

@@ -184,7 +184,8 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
    const enrolled=!!await trusted(uid,sid);
    const signInPending=enrolled&&!!await db.prepare("SELECT 1 AS ok FROM identity_pending_signin WHERE user_id=? AND state='pending' AND attempts<5 AND expires_ms>? LIMIT 1").bind(uid,now()).first();
    const pushStatus=enrolled&&push?await push.status({userId:uid,sessionId:sid}):{enabled:false,enrolled:false,vapidPublicKey:''};
-   return json({eligible:validEmail(session.user.email),pending:!!pending,enrolled,signInPending,push:pushStatus});
+   const native=!!await nativeVerified(uid);
+   return json({eligible:native?enrolled:validEmail(session.user.email),pending:native?false:!!pending,enrolled,signInPending,push:pushStatus,...(native?{enrollmentMethod:'passkey'}:{})});
   }
   if(pathname==='/api/identity/sign-in-requests'&&request.method==='GET'){
    // Same-origin fetch, no cross-origin JSON or cache exposure.

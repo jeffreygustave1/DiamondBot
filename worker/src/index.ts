@@ -102,17 +102,28 @@ function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSign
         accessTokenExpiresIn: 600,
         advertisedMetadata: {
           scopes_supported: ['openid', 'profile'],
-          claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'sid', 'scope', 'azp', 'name', 'picture', 'given_name', 'family_name', 'preferred_username', 'https://diamondbot.pages.dev/claims/diamond_id', 'https://diamondbot.pages.dev/claims/diamond_device_verified'],
+          claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'sid', 'scope', 'azp', 'name', 'picture', 'given_name', 'family_name', 'preferred_username', 'https://diamondbot.pages.dev/claims/diamond_id', 'https://diamondbot.pages.dev/claims/diamond_device_verified', 'https://diamondbot.pages.dev/claims/diamond_account_verified'],
           token_endpoint_auth_methods_supported: ['none'],
         },
-        customIdTokenClaims: async ({ user }) => ({
-          ...(await nativeFirst.nativeVerified(user.id)?{'https://diamondbot.pages.dev/claims/diamond_device_verified':true}:{}),
-          preferred_username: user.username || undefined,
-          'https://diamondbot.pages.dev/claims/diamond_id': user.username || undefined,
-        }),
-        customUserInfoClaims: async ({ user, scopes }) => scopes.includes('profile')
-          ? { preferred_username: user.username || undefined, 'https://diamondbot.pages.dev/claims/diamond_id': user.username || undefined, ...(await nativeFirst.nativeVerified(user.id)?{'https://diamondbot.pages.dev/claims/diamond_device_verified':true}:{}) }
-          : {},
+        customIdTokenClaims: async ({ user }) => {
+          const native=await nativeFirst.nativeVerified(user.id);
+          return {
+            preferred_username: user.username || undefined,
+            'https://diamondbot.pages.dev/claims/diamond_id': user.username || undefined,
+            'https://diamondbot.pages.dev/claims/diamond_device_verified': native,
+            'https://diamondbot.pages.dev/claims/diamond_account_verified': user.emailVerified === true || native,
+          };
+        },
+        customUserInfoClaims: async ({ user, scopes }) => {
+          if(!scopes.includes('profile'))return {};
+          const native=await nativeFirst.nativeVerified(user.id);
+          return {
+            preferred_username: user.username || undefined,
+            'https://diamondbot.pages.dev/claims/diamond_id': user.username || undefined,
+            'https://diamondbot.pages.dev/claims/diamond_device_verified': native,
+            'https://diamondbot.pages.dev/claims/diamond_account_verified': user.emailVerified === true || native,
+          };
+        },
       }),
     ],
     databaseHooks: {
@@ -284,7 +295,7 @@ export default {
       const limited=await env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER.limit({key:ip+':'+lane});
       if(!limited.success) return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
-    const nativePath=/^\/api\/identity\/native-first\/(start|registration-options|register-passkey|assertion-options|verify-passkey|activation-code|activate|return\/(start|verify)|recovery\/(start|registration-options|register-passkey|assertion-options|verify-passkey|complete))$/.test(url.pathname) || /^\/api\/auth\/diamond-native\//.test(url.pathname);
+    const nativePath=/^\/api\/identity\/native-first\/(start|cancel|registration-options|register-passkey|assertion-options|verify-passkey|activation-code|activate|return\/(start|verify)|recovery\/(start|registration-options|register-passkey|assertion-options|verify-passkey|complete))$/.test(url.pathname) || /^\/api\/auth\/diamond-native\//.test(url.pathname);
     if(url.pathname==='/api/identity/native-first-capability') {
       if(request.method!=='GET')return Response.json({error:'METHOD_NOT_ALLOWED'},{status:405,headers:{'cache-control':'no-store'}});
       if(env.DIAMOND_NATIVE_FIRST_ENABLED!=='1')return Response.json({nativeFirstEnabled:false},{headers:{'cache-control':'no-store'}});

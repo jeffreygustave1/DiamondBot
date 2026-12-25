@@ -2,6 +2,7 @@ import { generateRegistrationOptions, verifyRegistrationResponse, generateAuthen
 import { createAuthEndpoint, APIError } from 'better-auth/api';
 import { setSessionCookie } from 'better-auth/cookies';
 import { z } from 'zod';
+import { isIP } from 'node:net';
 const CLOUD='https://diamondcloud.pages.dev', RP='diamondcloud.pages.dev', COOKIE='__Host-diamond-native-bootstrap', RETURN_COOKIE='__Host-diamond-native-return', RECOVERY_COOKIE='__Host-diamond-native-recovery';
 const TTL=15*60000, CHALLENGE_TTL=120000, ACTIVATION_TTL=300000;
 const sessionCookieOptions={path:'/',secure:true,httpOnly:true,sameSite:'strict'};
@@ -28,6 +29,20 @@ const empty=body=>Object.keys(body).length===0;
 const crossOriginCredential=response=>{
  try{const client=JSON.parse(new TextDecoder().decode(unb64(response.response.clientDataJSON)));return client.crossOrigin===true||typeof client.topOrigin!=='undefined';}catch{return true;}
 };
+function networkKey(ip){
+ const version=isIP(ip);
+ if(version===4)return 'ipv4:'+ip;
+ if(version!==6)return null;
+ const lower=ip.toLowerCase();
+ // Normalize IPv4-mapped addresses to the same IPv4 budget.
+ if(lower.startsWith('::ffff:')&&isIP(lower.slice(7))===4)return 'ipv4:'+lower.slice(7);
+ if(lower.includes('.'))return null;
+ const halves=lower.split('::'),left=halves[0]?halves[0].split(':'):[],right=halves.length===2&&halves[1]?halves[1].split(':'):[];
+ const groups=halves.length===2?[...left,...Array(8-left.length-right.length).fill('0'),...right]:left;
+ if(groups.length!==8)return null;
+ // Temporary IPv6 interface IDs share one /64 budget.
+ return 'ipv6:'+groups.slice(0,4).map(h=>parseInt(h,16).toString(16)).join(':');
+}
 export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Date.now()}){
  const configured=enabled&&typeof secret==='string'&&secret.length>=32;
  let permitEmail=null,permitNativeUser=null,permitNativePurpose=null,permitNativeEpoch=null,permitNativeCredential=null;
@@ -66,6 +81,20 @@ export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Da
   const result=await db.prepare('INSERT INTO identity_native_rate(bucket,window,count) VALUES(?,?,1) ON CONFLICT(bucket,window) DO UPDATE SET count=count+1 WHERE count<?').bind(bucket,window,max).run();
   return result.meta?.changes===1;
  }
+ async function reserveStart(identifier,ip){
+  const day=new Date(now()).toISOString().slice(0,10);
+  // No account reservation until all global/network/identifier budgets are
+  // durably reserved. Failed or rejected attempts consume budget safely.
+  if(typeof ip!=='string'||!ip||ip.length>64)return false;
+  const normalizedNetwork=networkKey(ip);if(!normalizedNetwork)return false;
+  const network=await mac(secret,'native-start-network',normalizedNetwork),name=await mac(secret,'native-start-identifier',identifier);
+  const results=await db.batch([
+   db.prepare('INSERT INTO identity_native_start_budget(bucket,day,count) VALUES(?,?,1) ON CONFLICT(bucket,day) DO UPDATE SET count=count+1 WHERE count<100').bind('global',day),
+   db.prepare('INSERT INTO identity_native_start_budget(bucket,day,count) VALUES(?,?,1) ON CONFLICT(bucket,day) DO UPDATE SET count=count+1 WHERE count<10').bind(network,day),
+   db.prepare('INSERT INTO identity_native_start_budget(bucket,day,count) VALUES(?,?,1) ON CONFLICT(bucket,day) DO UPDATE SET count=count+1 WHERE count<5').bind(name,day)
+  ]);
+  return results.every(x=>x.meta?.changes===1);
+ }
  const safeOrigin=request=>request.headers.get('origin')===CLOUD&&!['cross-site','same-site'].includes(request.headers.get('sec-fetch-site'));
  const getBootstrap=async request=>{
   const token=cookieFrom(request);
@@ -90,31 +119,53 @@ export function createNativeFirst({db,enabled=false,secret,authOrigin,now=()=>Da
   const t=now();
   if(path.endsWith('/start')){
    if(Object.keys(fields).sort().join(',')!=='name,password,username'||typeof fields.name!=='string'||!fields.name.trim()||fields.name.length>100||typeof fields.username!=='string'||!/^[A-Za-z0-9._-]{3,32}$/.test(fields.username)||typeof fields.password!=='string'||fields.password.length<12||fields.password.length>128)return json({error:'INVALID_REQUEST'},400);
-   if(!await rate('native-signup-global',30))return json({error:'TRY_LATER'},429);
-   const email='native-'+rand()+'@identity.diamond.invalid';
+   const username=fields.username.toLowerCase();
+   if(!await rate('native-signup-global',20)||!await reserveStart(username,request.headers.get('cf-connecting-ip')))return json({error:'TRY_LATER'},429);
+   const context=await auth.$context;
+   const existing=await context.adapter.findOne({model:'user',where:[{field:'username',value:username}]});
+   let email,loginPath,input;
+   if(existing){
+    // Resume only the exact existing *unactivated native* account with its
+    // original password. No legacy claim or activation reset.
+    if(!nativePlaceholder(existing.email)||existing.emailVerified||await nativeVerified(existing.id))return json({error:'NATIVE_SIGNUP_REJECTED'},400);
+    const credential=await context.internalAdapter.findCredentialAccount(existing.id);
+    if(!credential?.password||!await context.password.verify({hash:credential.password,password:fields.password}))return json({error:'NATIVE_SIGNUP_REJECTED'},400);
+    email=existing.email;loginPath='/api/auth/sign-in/username';input={username,password:fields.password};
+   }else{
+    email='native-'+rand()+'@identity.diamond.invalid';loginPath='/api/auth/sign-up/email';input={name:fields.name.trim(),username,email,password:fields.password};
+   }
    permitEmail=email;
-   const url=new URL('/api/auth/sign-up/email',authOrigin);
-   // No caller supplied email, callback or OAuth query. Actual Better Auth
-   // creates password hash and a bootstrap session; bearer/cookie never leave server.
-   const signed=await auth.handler(new Request(url,{method:'POST',headers:{'content-type':'application/json',origin:authOrigin},body:JSON.stringify({name:fields.name.trim(),username:fields.username,email,password:fields.password})}));
+   const url=new URL(loginPath,authOrigin);
+   // Actual Better Auth creates/resumes password-backed account & private
+   // bootstrap session; no caller email or OAuth callback, no bearer leaves.
+   const signed=await auth.handler(new Request(url,{method:'POST',headers:{'content-type':'application/json',origin:authOrigin},body:JSON.stringify(input)}));
    permitEmail=null;
    if(!signed.ok)return json({error:'NATIVE_SIGNUP_REJECTED'},signed.status===429?429:400);
    const account=await signed.json(),userId=account?.user?.id,token=account?.token;
-   if(typeof userId!=='string'||typeof token!=='string'||account.user.email!==email||account.user.emailVerified!==false)return json({error:'NATIVE_SIGNUP_UNAVAILABLE'},503);
+   if(typeof userId!=='string'||typeof token!=='string'||account.user.email!==email||account.user.emailVerified!==false||existing&&existing.id!==userId)return json({error:'NATIVE_SIGNUP_UNAVAILABLE'},503);
    const session=await db.prepare('SELECT id FROM session WHERE token=? AND userId=?').bind(token,userId).first();
    if(!session)return json({error:'NATIVE_SIGNUP_UNAVAILABLE'},503);
    const bootstrap=rand(),hash=await mac(secret,'native-bootstrap-v1',bootstrap);
-   // Invalidate even the private Better Auth signup bearer. Only the
-   // specialized bootstrap cookie can address this now-inert session row.
+   // Invalidate even the private Better Auth signup bearer. Rotation keeps
+   // the immutable subject and any already registered passkey; a fresh
+   // assertion is required if the previous flow had already proven a key.
    const inserted=await db.batch([
-    db.prepare("UPDATE session SET token=? WHERE id=? AND userId=? AND token=?").bind(rand(),session.id,userId,token),
-    db.prepare("INSERT INTO identity_native_first(user_id,session_id,token_hash,created_ms,expires_ms,state) VALUES(?,?,?,?,?,'created')").bind(userId,session.id,hash,t,t+TTL)
+    db.prepare("UPDATE session SET token=? WHERE id=? AND userId=? AND token=? AND NOT EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=?)").bind(rand(),session.id,userId,token,userId),
+    db.prepare("INSERT INTO identity_native_first(user_id,session_id,token_hash,created_ms,expires_ms,state) SELECT ?,?,?,?,?,'created' WHERE NOT EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=?) ON CONFLICT(user_id) DO UPDATE SET session_id=excluded.session_id,token_hash=excluded.token_hash,expires_ms=excluded.expires_ms,state=CASE WHEN identity_native_first.credential_id IS NULL THEN 'created' ELSE 'registered' END,challenge=NULL,challenge_kind=NULL,challenge_expires_ms=NULL,attempts=0,activation_id=NULL,activation_expires_ms=NULL,activation_attempts=0 WHERE NOT EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=excluded.user_id)").bind(userId,session.id,hash,t,t+TTL,userId),
+    db.prepare("DELETE FROM session WHERE userId=? AND id<>? AND EXISTS(SELECT 1 FROM identity_native_first WHERE user_id=? AND session_id=? AND token_hash=?) AND NOT EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=?)").bind(userId,session.id,userId,session.id,hash,userId)
    ]);
-   if(inserted.some(x=>x.meta?.changes!==1))return json({error:'NATIVE_SIGNUP_UNAVAILABLE'},503);
+   if(inserted[0].meta?.changes!==1||inserted[1].meta?.changes!==1)return json({error:'NATIVE_SIGNUP_UNAVAILABLE'},503);
+   const resumed=await db.prepare('SELECT state FROM identity_native_first WHERE user_id=? AND token_hash=?').bind(userId,hash).first();
+   if(resumed?.state==='registered')return cookieResponse({ok:true,needsDeviceProof:true,requiresAssertion:true,expiresAt:t+TTL},bootstrap);
    return cookieResponse({ok:true,needsDeviceProof:true,expiresAt:t+TTL},bootstrap);
   }
   const row=await getBootstrap(request);
   if(!row)return json({error:'NATIVE_BOOTSTRAP_REQUIRED'},401);
+  if(path.endsWith('/cancel')){
+   if(!empty(fields))return json({error:'INVALID_REQUEST'},400);
+   await db.prepare("UPDATE identity_native_first SET expires_ms=?,challenge=NULL,challenge_kind=NULL,challenge_expires_ms=NULL,activation_id=NULL,activation_expires_ms=NULL WHERE user_id=? AND session_id=? AND state<>'activated'").bind(t,row.user_id,row.session_id).run();
+   return cookieResponse({ok:true,cancelled:true},'',0);
+  }
   if(path.endsWith('/registration-options')){
    if(!empty(fields)||row.state!=='created'||row.attempts>=5)return json({error:'INVALID_STATE'},409);
    const options=await generateRegistrationOptions({rpName:'DIAMOND Cloud',rpID:RP,userID:new TextEncoder().encode(row.user_id),userName:row.username,userDisplayName:row.name,attestationType:'none',supportedAlgorithmIDs:[-7],authenticatorSelection:{residentKey:'required',userVerification:'required'}});
