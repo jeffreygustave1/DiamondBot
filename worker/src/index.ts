@@ -18,6 +18,7 @@ import { createBrevoRecoverySender, handleIdentityRecovery } from './identity-re
 import { createBrevoIdRecoverySender, handleIdRecovery } from './identity-id-recovery.mjs';
 import { preparePublicPasswordSignIn } from './identity-signin-identifier.mjs';
 import { handleProfilePhoto } from './identity-profile-photo.mjs';
+import { handleScopedProfilePhoto, PROFILE_SCOPE } from './identity-profile-photo-scoped.mjs';
 import { handleManagedDevices, lockedDeviceCookie } from './identity-managed-devices.mjs';
 import { handleAccountSettings } from './identity-account-settings.mjs';
 import { createVerifiedEmailAliasLookup, createBrevoEmailAliasSender, handleEmailAlias } from './identity-email-alias.mjs';
@@ -54,6 +55,7 @@ interface Env {
   DIAMOND_QR_SIGNIN_SECRET?: string;
   DIAMOND_QR_EDGE_LIMITER?: {limit(input:{key:string}):Promise<{success:boolean}>};
   DIAMOND_OAUTH_REQUIRE_VERIFIED?: string;
+  DIAMOND_SITE_PROFILE_SCOPE_ENABLED?: string;
   DIAMOND_NATIVE_FIRST_SECRET?: string;
   DIAMOND_NATIVE_FIRST_RATE_LIMITER?: {limit(input:{key:string}):Promise<{success:boolean}>};
   // Explicitly opt-in; never expose the VAPID private JWK to clients.
@@ -125,13 +127,13 @@ function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSign
         signup: { page: '/sign-in', shouldRedirect: async ({user}) => nativePlaceholder(user.email)
           ? !await nativeFirst.nativeVerified(user.id)
           : env.DIAMOND_OAUTH_REQUIRE_VERIFIED==='1' && !user.emailVerified },
-        scopes: ['openid', 'profile'],
+        scopes: ['openid', 'profile', ...(env.DIAMOND_SITE_PROFILE_SCOPE_ENABLED==='1'?[PROFILE_SCOPE]:[])],
         requireOpenId: true,
         allowDynamicClientRegistration: false,
         codeExpiresIn: 300,
         accessTokenExpiresIn: 600,
         advertisedMetadata: {
-          scopes_supported: ['openid', 'profile'],
+          scopes_supported: ['openid', 'profile', ...(env.DIAMOND_SITE_PROFILE_SCOPE_ENABLED==='1'?[PROFILE_SCOPE]:[])],
           claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'sid', 'scope', 'azp', 'name', 'picture', 'given_name', 'family_name', 'preferred_username', 'https://diamondbot.pages.dev/claims/diamond_id', 'https://diamondbot.pages.dev/claims/diamond_device_verified', 'https://diamondbot.pages.dev/claims/diamond_account_verified'],
           token_endpoint_auth_methods_supported: ['none'],
         },
@@ -452,6 +454,7 @@ export default {
       return handleAccountSettings(request,{origin:env.APP_ORIGIN,db:env.DB,enabled:env.DIAMOND_ACCOUNT_SETTINGS_ENABLED==="1",secret:env.DIAMOND_ACCOUNT_SETTINGS_SECRET,
         getSession:()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}),password:authContext.password,nativeVerified:nativeFirst.nativeVerified});
     }
+    if (url.pathname === '/api/identity/scoped-profile-photo') return handleScopedProfilePhoto(request,{enabled:env.DIAMOND_SITE_PROFILE_SCOPE_ENABLED==='1',db:env.DB,origin:env.APP_ORIGIN,nativeVerified:nativeFirst.nativeVerified});
     if (url.pathname === '/api/identity/profile-photo') {
       return handleProfilePhoto(request, { origin: env.APP_ORIGIN, db: env.DB,
         getSession: () => auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } }),
