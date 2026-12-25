@@ -23,7 +23,7 @@ async function readBody(request,limit){
  const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));if(!value||typeof value!=='object'||Array.isArray(value))throw Error();return value;
 }
 const cookieOptions={secure:true,httpOnly:true,sameSite:'strict',path:'/',maxAge:300};
-export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,nativeVerified=async()=>false,resolveEmailAlias=async()=>null,now=()=>Date.now()}){
+export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,nativeVerified=async()=>false,resolveEmailAlias=async()=>null,legacyQrVerified=async()=>false,now=()=>Date.now()}){
  const verified=async u=>isVerified(u)||!!(u?.id&&await nativeVerified(u.id));
  const configured=enabled&&typeof secret==='string'&&secret.length>=32;
  let permittedUser=null,permittedPurpose='signin',permittedEpoch=null; // only this request's actual successful challenge can grant session creation.
@@ -255,8 +255,8 @@ export function createTrustedSignIn({db,origin,enabled,secret,send,push,queue,na
  }
  // Called only by the verified QR redemption endpoint after atomic proof
  // consumption. This ordinary signed session does not enroll the requester.
- async function issueQrSession(ctx,uid,epoch){
-  if(!configured||!await nativeVerified(uid)||(await policy(uid))?.epoch!==epoch)return null;
+ async function issueQrSession(ctx,uid,epoch,kind='native'){
+  if(!configured||(await policy(uid))?.epoch!==epoch||!(kind==='native'?await nativeVerified(uid):kind==='legacy'?await legacyQrVerified(uid):false))return null;
   permittedUser=uid;permittedPurpose='signin';permittedEpoch=epoch;
   return ctx.context.internalAdapter.createSession(uid,false);
  }
