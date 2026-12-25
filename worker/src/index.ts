@@ -6,6 +6,7 @@ import { handleSiteRoutes } from './sites';
 import { handleWidgetRoutes } from './widget';
 import { handleLoungeRoutes } from './lounge';
 import { getWatchCatalog } from './watch-catalog';
+import { createLegacyQr, createLegacyQrSender, legacyQrSecretReady } from './identity-legacy-qr.mjs';
 import { createQrSignIn, qrSecretReady } from './identity-qr-signin.mjs';
 import { createInternalMail, mailKeyReady } from './identity-internal-mail.mjs';
 import { createNativeFirst, nativePlaceholder } from './identity-native-first.mjs';
@@ -40,6 +41,9 @@ interface Env {
   DIAMOND_NATIVE_FIRST_ENABLED?: string;
   DIAMOND_NATIVE_ONBOARDING_ENABLED?: string;
   DIAMOND_QR_SIGNIN_ENABLED?: string;
+  DIAMOND_LEGACY_QR_ENROLLMENT_ENABLED?: string;
+  DIAMOND_LEGACY_QR_SECRET?: string;
+  DIAMOND_LEGACY_QR_EDGE_LIMITER?: {limit(input:{key:string}):Promise<{success:boolean}>};
   DIAMOND_QR_SIGNIN_SECRET?: string;
   DIAMOND_QR_EDGE_LIMITER?: {limit(input:{key:string}):Promise<{success:boolean}>};
   DIAMOND_OAUTH_REQUIRE_VERIFIED?: string;
@@ -330,6 +334,22 @@ export default {
       if(!ip||ip.length>64)return Response.json({error:'QR_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
       if(!(await env.DIAMOND_QR_EDGE_LIMITER!.limit({key:ip})).success)return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
+    const legacyQrPath=/^\/api\/identity\/legacy-qr\/(status|enroll\/(start|confirm)|registration-options|register-passkey|assertion-options|verify-passkey|revoke)$/.test(url.pathname);
+    const legacyQrSender=env.DIAMOND_LEGACY_QR_ENROLLMENT_ENABLED==='1'&&env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1'?createLegacyQrSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}):null;
+    const legacyQrConfigured=env.DIAMOND_LEGACY_QR_ENROLLMENT_ENABLED==='1'&&qrConfigured&&legacyQrSecretReady(env.DIAMOND_LEGACY_QR_SECRET)&&typeof env.DIAMOND_LEGACY_QR_EDGE_LIMITER?.limit==='function';
+    if(url.pathname==='/api/identity/legacy-qr/capability'){
+      if(request.method!=='GET')return Response.json({error:'METHOD_NOT_ALLOWED'},{status:405,headers:{'cache-control':'no-store'}});
+      if(env.DIAMOND_LEGACY_QR_ENROLLMENT_ENABLED!=='1')return Response.json({legacyQrEnabled:false},{headers:{'cache-control':'no-store'}});
+      if(!legacyQrConfigured||!legacyQrSender)return Response.json({error:'LEGACY_QR_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      return Response.json({legacyQrEnabled:true},{headers:{'cache-control':'no-store'}});
+    }
+    if(legacyQrPath){
+      if(!legacyQrConfigured)return Response.json({error:'LEGACY_QR_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      const ip=request.headers.get('cf-connecting-ip');
+      if(!ip||ip.length>64)return Response.json({error:'LEGACY_QR_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      if(!(await env.DIAMOND_LEGACY_QR_EDGE_LIMITER!.limit({key:ip})).success)return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
+    }
+    const legacyQr=createLegacyQr({db:env.DB,enabled:legacyQrConfigured,secret:env.DIAMOND_LEGACY_QR_SECRET,send:legacyQrSender});
     const nativePath=/^\/api\/identity\/native-first\/(start|resume|status|security-notice|cancel|registration-options|register-passkey|assertion-options|verify-passkey|activation-code|activate|return\/(start|verify)|recovery\/(start|registration-options|register-passkey|assertion-options|verify-passkey|complete))$/.test(url.pathname) || /^\/api\/auth\/diamond-native\//.test(url.pathname);
     if(url.pathname==='/api/identity/native-first-capability') {
       if(request.method!=='GET')return Response.json({error:'METHOD_NOT_ALLOWED'},{status:405,headers:{'cache-control':'no-store'}});
@@ -364,12 +384,13 @@ export default {
       vapidPrivateJwk:env.DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK,
       vapidSubject:env.DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT,
     });
-    const trustedSignin = createTrustedSignIn({resolveEmailAlias,nativeVerified:nativeFirst.nativeVerified,push:trustedPush,queue:typeof ctx?.waitUntil==='function' ? (task:Promise<unknown>)=>ctx.waitUntil(task) : undefined,db:env.DB,origin:env.APP_ORIGIN,
+    const trustedSignin = createTrustedSignIn({resolveEmailAlias,nativeVerified:nativeFirst.nativeVerified,legacyQrVerified:async uid=>!!await legacyQr.credentialFor(uid),push:trustedPush,queue:typeof ctx?.waitUntil==='function' ? (task:Promise<unknown>)=>ctx.waitUntil(task) : undefined,db:env.DB,origin:env.APP_ORIGIN,
       enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1',secret:env.DIAMOND_TRUSTED_SIGNIN_SECRET,
       send:env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1' ? createBrevoVerificationSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}) : null,
     });
-    const qrSignin=createQrSignIn({db:env.DB,enabled:qrConfigured,secret:env.DIAMOND_QR_SIGNIN_SECRET,nativeVerified:nativeFirst.nativeVerified,issueQrSession:trustedSignin.issueQrSession});
+    const qrSignin=createQrSignIn({db:env.DB,enabled:qrConfigured,secret:env.DIAMOND_QR_SIGNIN_SECRET,nativeVerified:nativeFirst.nativeVerified,legacyCredentialFor:legacyQr.credentialFor,issueQrSession:trustedSignin.issueQrSession});
     const auth=createAuth(env,trustedSignin,nativeFirst,qrSignin);
+    if(legacyQrPath)return legacyQr.handle(request,auth);
     if(qrPath){
       if(url.pathname.endsWith('/redeem')){
         const forwarded=new URL(request.url);forwarded.pathname='/api/auth/diamond-qr/redeem';

@@ -36,7 +36,7 @@ async function readBody(request,limit=24000){
 function crossOriginCredential(response){try{const data=JSON.parse(new TextDecoder().decode(unb64(response.response.clientDataJSON)));return data.crossOrigin===true||typeof data.topOrigin!=='undefined';}catch{return true;}}
 function mapped(error){if(error?.qrStatus)return json({error:error.qrCode},error.qrStatus);if(/qr_daily_budget/.test(String(error?.message)))return json({error:'TRY_LATER'},429);return json({error:'QR_UNAVAILABLE'},503);}
 const errorStatus={400:'BAD_REQUEST',401:'UNAUTHORIZED',403:'FORBIDDEN',404:'NOT_FOUND',409:'CONFLICT',429:'TOO_MANY_REQUESTS',503:'SERVICE_UNAVAILABLE'};
-export function createQrSignIn({db,enabled=false,secret,nativeVerified=async()=>false,issueQrSession,now=()=>Date.now()}){
+export function createQrSignIn({db,enabled=false,secret,nativeVerified=async()=>false,legacyCredentialFor=async()=>null,issueQrSession,now=()=>Date.now()}){
  const configured=enabled&&qrSecretReady(secret)&&typeof issueQrSession==='function';
  let key;
  async function mac(...parts){
@@ -66,14 +66,18 @@ export function createQrSignIn({db,enabled=false,secret,nativeVerified=async()=>
  async function trustedOwner(getSession){
   const session=await getSession(),uid=session?.user?.id,sid=session?.session?.id;
   if(typeof uid!=='string'||typeof sid!=='string'||session.session.userId!==uid)fail('AUTHENTICATION_REQUIRED',401);
-  if(!await nativeVerified(uid))fail('TRUSTED_DEVICE_REQUIRED',403);
-  const row=await db.prepare("SELECT t.session_id,p.epoch,n.credential_id,n.credential_key,n.credential_counter FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy p ON p.user_id=t.user_id JOIN identity_native_account n ON n.user_id=t.user_id WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)").bind(uid,sid,new Date(now()).toISOString()).first();
-  if(!row)fail('TRUSTED_DEVICE_REQUIRED',403);return {uid,sid,...row};
+  const native=await nativeVerified(uid),legacy=!native&&session.user.emailVerified===true?await legacyCredentialFor(uid):null;
+  if(!native&&!legacy)fail('TRUSTED_DEVICE_REQUIRED',403);
+  const kind=native?'native':'legacy';
+  const join=native?'JOIN identity_native_account n ON n.user_id=t.user_id':'JOIN identity_legacy_qr_passkey n ON n.user_id=t.user_id AND n.policy_epoch=p.epoch JOIN user u ON u.id=t.user_id AND u.emailVerified=1';
+  const row=await db.prepare("SELECT t.session_id,p.epoch,n.credential_id,n.credential_key,n.credential_counter FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy p ON p.user_id=t.user_id "+join+" WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)").bind(uid,sid,new Date(now()).toISOString()).first();
+  if(!row)fail('TRUSTED_DEVICE_REQUIRED',403);return {uid,sid,kind,...row};
  }
  async function requireMatch(fields,row){
   if(typeof fields.matchingNumber!=='string'||!/^\d{4}$/.test(fields.matchingNumber)||!equal(fields.matchingNumber,await numberFor(row.request_id)))fail('INVALID_REQUEST');
  }
- const liveTrustSql="EXISTS(SELECT 1 FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy p ON p.user_id=t.user_id JOIN identity_native_account n ON n.user_id=t.user_id WHERE t.user_id=? AND t.session_id=? AND p.epoch=? AND n.credential_id=? AND datetime(s.expiresAt)>datetime(?))";
+ const credentialTable=kind=>kind==='legacy'?'identity_legacy_qr_passkey':'identity_native_account';
+ const liveTrustSql=kind=>"EXISTS(SELECT 1 FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy p ON p.user_id=t.user_id "+(kind==='legacy'?'JOIN identity_legacy_qr_passkey n ON n.user_id=t.user_id AND n.policy_epoch=p.epoch JOIN user u ON u.id=t.user_id AND u.emailVerified=1':'JOIN identity_native_account n ON n.user_id=t.user_id')+" WHERE t.user_id=? AND t.session_id=? AND p.epoch=? AND n.credential_id=? AND datetime(s.expiresAt)>datetime(?))";
  const liveTrustArgs=(owner,t)=>[owner.uid,owner.sid,owner.epoch,owner.credential_id,new Date(t).toISOString()];
  async function handle(request,getSession){
   if(!configured)return json({error:'QR_UNAVAILABLE'},503);
@@ -142,7 +146,7 @@ export function createQrSignIn({db,enabled=false,secret,nativeVerified=async()=>
      const expiresAt=Math.min(row.expires_ms,t+CHALLENGE_TTL);
      const result=await db.batch([
       budget(await mac('qr-approval-options',owner.uid),20),
-      db.prepare("UPDATE identity_qr_request SET approver_user_id=?,approver_session_id=?,approver_credential_id=?,policy_epoch=?,challenge=?,challenge_expires_ms=?,option_count=option_count+1,assertion_attempts=0 WHERE request_id=? AND state='pending' AND expires_ms>? AND option_count<3 AND (approver_session_id IS NULL OR approver_session_id=? OR challenge_expires_ms<=?) AND "+liveTrustSql).bind(owner.uid,owner.sid,owner.credential_id,owner.epoch,options.challenge,expiresAt,row.request_id,t,owner.sid,t,...liveTrustArgs(owner,t))
+      db.prepare("UPDATE identity_qr_request SET approver_user_id=?,approver_session_id=?,approver_credential_id=?,policy_epoch=?,challenge=?,challenge_expires_ms=?,option_count=option_count+1,assertion_attempts=0 WHERE request_id=? AND state='pending' AND expires_ms>? AND option_count<3 AND (approver_session_id IS NULL OR approver_session_id=? OR challenge_expires_ms<=?) AND "+liveTrustSql(owner.kind)).bind(owner.uid,owner.sid,owner.credential_id,owner.epoch,options.challenge,expiresAt,row.request_id,t,owner.sid,t,...liveTrustArgs(owner,t))
      ]);
      if(result[1].meta?.changes!==1)fail('QR_ALREADY_USED',409);
      return json({options,expiresAt});
@@ -154,8 +158,8 @@ export function createQrSignIn({db,enabled=false,secret,nativeVerified=async()=>
     }
     const nonce=rand();
     const changed=await db.batch([
-     db.prepare("UPDATE identity_qr_request SET state='approved',approval_nonce=?,approved_ms=?,challenge=NULL,challenge_expires_ms=NULL WHERE request_id=? AND state='pending' AND challenge=? AND challenge_expires_ms>? AND expires_ms>? AND assertion_attempts<5 AND approver_user_id=? AND approver_session_id=? AND policy_epoch=? AND "+liveTrustSql+" AND EXISTS(SELECT 1 FROM identity_native_account WHERE user_id=? AND credential_id=? AND credential_counter=?)").bind(nonce,t,row.request_id,row.challenge,t,t,owner.uid,owner.sid,owner.epoch,...liveTrustArgs(owner,t),owner.uid,owner.credential_id,owner.credential_counter),
-     db.prepare("UPDATE identity_native_account SET credential_counter=? WHERE user_id=? AND credential_id=? AND credential_counter=? AND EXISTS(SELECT 1 FROM identity_qr_request WHERE request_id=? AND state='approved' AND approval_nonce=?)").bind(result.authenticationInfo.newCounter,owner.uid,owner.credential_id,owner.credential_counter,row.request_id,nonce)
+     db.prepare("UPDATE identity_qr_request SET state='approved',approval_nonce=?,approved_ms=?,challenge=NULL,challenge_expires_ms=NULL WHERE request_id=? AND state='pending' AND challenge=? AND challenge_expires_ms>? AND expires_ms>? AND assertion_attempts<5 AND approver_user_id=? AND approver_session_id=? AND policy_epoch=? AND "+liveTrustSql(owner.kind)+" AND EXISTS(SELECT 1 FROM "+credentialTable(owner.kind)+" WHERE user_id=? AND credential_id=? AND credential_counter=?)").bind(nonce,t,row.request_id,row.challenge,t,t,owner.uid,owner.sid,owner.epoch,...liveTrustArgs(owner,t),owner.uid,owner.credential_id,owner.credential_counter),
+     db.prepare("UPDATE "+credentialTable(owner.kind)+" SET credential_counter=? WHERE user_id=? AND credential_id=? AND credential_counter=? AND EXISTS(SELECT 1 FROM identity_qr_request WHERE request_id=? AND state='approved' AND approval_nonce=?)").bind(result.authenticationInfo.newCounter,owner.uid,owner.credential_id,owner.credential_counter,row.request_id,nonce)
     ]);
     if(changed.some(x=>x.meta?.changes!==1))fail('INVALID_DEVICE_PROOF');
     return json({ok:true,state:'approved'});
@@ -173,14 +177,16 @@ export function createQrSignIn({db,enabled=false,secret,nativeVerified=async()=>
    try{await requestBudget();({row,hash}=await requester(ctx.request));requireLive(row,t);}catch(error){reject(error.qrCode??(/qr_daily_budget/.test(String(error?.message))?'TRY_LATER':'QR_UNAVAILABLE'),error.qrStatus??(/qr_daily_budget/.test(String(error?.message))?429:503));}
    if(row.state!=='approved')reject('QR_NOT_APPROVED',409);
    const owner={uid:row.approver_user_id,sid:row.approver_session_id,epoch:row.policy_epoch,credential_id:row.approver_credential_id};
-   if(!owner.uid||!owner.sid||!await nativeVerified(owner.uid))reject('TRUSTED_DEVICE_REQUIRED',403);
+   if(!owner.uid||!owner.sid)reject('TRUSTED_DEVICE_REQUIRED',403);
+   if(await nativeVerified(owner.uid))owner.kind='native';
+   else {const legacy=await legacyCredentialFor(owner.uid);if(!legacy||legacy.credential_id!==owner.credential_id||legacy.policy_epoch!==owner.epoch)reject('TRUSTED_DEVICE_REQUIRED',403);owner.kind='legacy';}
    // Atomic requester-cookie proof, still-approved same account/epoch/live
    // trusted approver, one-use transition. No session before this succeeds.
-   const consumed=await db.prepare("UPDATE identity_qr_request SET state='consumed',consumed_ms=? WHERE request_id=? AND requester_hash=? AND state='approved' AND expires_ms>? AND approver_user_id=? AND approver_session_id=? AND policy_epoch=? AND "+liveTrustSql).bind(t,row.request_id,hash,t,owner.uid,owner.sid,owner.epoch,...liveTrustArgs(owner,t)).run();
+   const consumed=await db.prepare("UPDATE identity_qr_request SET state='consumed',consumed_ms=? WHERE request_id=? AND requester_hash=? AND state='approved' AND expires_ms>? AND approver_user_id=? AND approver_session_id=? AND policy_epoch=? AND "+liveTrustSql(owner.kind)).bind(t,row.request_id,hash,t,owner.uid,owner.sid,owner.epoch,...liveTrustArgs(owner,t)).run();
    if(consumed.meta?.changes!==1)reject('QR_NOT_APPROVED',409);
    const user=await ctx.context.adapter.findOne({model:'user',where:[{field:'id',value:owner.uid}]});
    if(!user)reject('QR_UNAVAILABLE',503);
-   const session=await issueQrSession(ctx,user.id,owner.epoch);
+   const session=await issueQrSession(ctx,user.id,owner.epoch,owner.kind);
    if(!session)reject('QR_UNAVAILABLE',503);
    await setSessionCookie(ctx,{session,user});
    ctx.setCookie(COOKIE,'',{...cookieOptions,maxAge:0});

@@ -74,3 +74,11 @@ namespace_id = "2026122506"
   [ratelimits.simple]
   limit = 60
   period = 60
+
+# Staged existing-account QR passkey enrollment; no rollout flag/secret in source.
+[[ratelimits]]
+name = "DIAMOND_LEGACY_QR_EDGE_LIMITER"
+namespace_id = "2026122507"
+  [ratelimits.simple]
+  limit = 30
+  period = 60
