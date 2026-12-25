@@ -244,4 +244,3 @@ try{
  env.DIAMOND_NATIVE_FIRST_ENABLED='1';
  console.log('PASS: actual Better Auth new account and scoped bootstrap cookie; real P-256 WebAuthn registration and signed assertion enforced Cloud RP/origin/UV/signature; internal activation code only after device proof, replay denied; durable native proof not email verification, real native member session, signed OAuth native-device claim, returning MFA/passkey, offline recovery replacement, generic encrypted native push, no real provider.');
 }finally{globalThis.fetch=oldFetch;sqlite?.close();await rm(dir,{recursive:true,force:true});}
-
