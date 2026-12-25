@@ -28,7 +28,7 @@ try{
  const endpoint='https://web.push.apple.com/SYNTHETIC-ONLY-TRUSTED';
  const subscription={endpoint,expirationTime:null,keys:{p256dh:browserPublic.toString('base64url'),auth:browserAuth.toString('base64url')}};
  let pushCalls=0;const queued=[];
- const env={DB:wrap(sqlite),APP_ORIGIN:origin,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(privateJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:origin,DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid'};
+ const env={DB:wrap(sqlite),APP_ORIGIN:origin,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_OTP_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_OAUTH_REQUIRE_VERIFIED:'1',DIAMOND_TRUSTED_PUSH_ENABLED:'1',DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK:JSON.stringify(privateJwk),DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT:origin,DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:{limit:async()=>({success:true})},DIAMOND_EMAIL_VERIFICATION_ENABLED:'1',BREVO_API_KEY:randomBytes(32).toString('hex'),BREVO_VERIFICATION_FROM:'verify@fixture.invalid'};
  globalThis.fetch=async(input,init)=>{
   if(String(input)===endpoint){
    pushCalls++;assert.equal(init.method,'POST');assert.equal(init.redirect,'manual');assert.equal(init.credentials,'omit');

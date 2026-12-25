@@ -6,6 +6,7 @@ import { handleSiteRoutes } from './sites';
 import { handleWidgetRoutes } from './widget';
 import { handleLoungeRoutes } from './lounge';
 import { getWatchCatalog } from './watch-catalog';
+import { createNativeFirst, nativePlaceholder } from './identity-native-first.mjs';
 import { createTrustedSigninPush } from './identity-trusted-push.mjs';
 import { createTrustedSignIn } from './identity-trusted-signin.mjs';
 import { claimLegacyId } from './identity-claim.mjs';
@@ -22,6 +23,10 @@ interface Env {
   DIAMOND_OTP_SECRET?: string;
   DIAMOND_TRUSTED_SIGNIN_ENABLED?: string;
   DIAMOND_TRUSTED_SIGNIN_SECRET?: string;
+  DIAMOND_NATIVE_FIRST_ENABLED?: string;
+  DIAMOND_OAUTH_REQUIRE_VERIFIED?: string;
+  DIAMOND_NATIVE_FIRST_SECRET?: string;
+  DIAMOND_NATIVE_FIRST_RATE_LIMITER?: {limit(input:{key:string}):Promise<{success:boolean}>};
   // Explicitly opt-in; never expose the VAPID private JWK to clients.
   DIAMOND_TRUSTED_PUSH_ENABLED?: string;
   DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK?: string;
@@ -55,7 +60,7 @@ async function verifyDiscordRequest(request: Request, body: string, publicKeyHex
 function discordEphemeral(content: string): Response {
   return Response.json({ type: 4, data: { content, flags: 64, allowed_mentions: { parse: [] } } }, { headers: { 'cache-control': 'no-store' } });
 }
-function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSignIn>) {
+function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSignIn>, nativeFirst: ReturnType<typeof createNativeFirst>) {
   const recoverySender = env.DIAMOND_PASSWORD_RECOVERY_ENABLED === '1'
     ? createBrevoRecoverySender({ apiKey: env.BREVO_API_KEY, from: env.BREVO_VERIFICATION_FROM })
     : null;
@@ -68,15 +73,16 @@ function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSign
     // a fresh database check with disableCookieCache.
     session: {
       cookieCache: {
-        enabled: env.DIAMOND_TRUSTED_SIGNIN_ENABLED !== '1',
+        enabled: env.DIAMOND_TRUSTED_SIGNIN_ENABLED !== '1' && env.DIAMOND_NATIVE_FIRST_ENABLED !== '1',
         maxAge: 60,
         strategy: 'compact',
       },
     },
-    trustedOrigins: [env.APP_ORIGIN, 'https://diamondchat.pages.dev', 'https://diamondsite.pages.dev', 'https://diamond-lounge.pages.dev', 'https://diamondlux.pages.dev'],
+    trustedOrigins: [env.APP_ORIGIN, ...(env.DIAMOND_NATIVE_FIRST_ENABLED==='1'?['https://diamondcloud.pages.dev']:[]), 'https://diamondchat.pages.dev', 'https://diamondsite.pages.dev', 'https://diamond-lounge.pages.dev', 'https://diamondlux.pages.dev'],
     disabledPaths: ['/token'],
     plugins: [
       trustedSignin.plugin,
+      nativeFirst.plugin,
       username({ minUsernameLength: 3, maxUsernameLength: 32, usernameValidator: (value) => /^[A-Za-z0-9._-]+$/.test(value) }),
       jwt({ disableSettingJwtHeader: true }),
       oauthProvider({
@@ -84,9 +90,11 @@ function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSign
         consentPage: '/consent',
         // OAuth provider also invokes authorization internally after a signed
         // login/signup request. Gate inside the provider, not only HTTP paths.
-        ...(env.DIAMOND_TRUSTED_SIGNIN_ENABLED === '1' ? {
-          signup: { page: '/sign-in', shouldRedirect: ({user}) => !user.emailVerified },
-        } : {}),
+        // Native placeholders are always gated; ordinary legacy email verification
+        // is a separate rollout policy, not implied by returning MFA.
+        signup: { page: '/sign-in', shouldRedirect: async ({user}) => nativePlaceholder(user.email)
+          ? !await nativeFirst.nativeVerified(user.id)
+          : env.DIAMOND_OAUTH_REQUIRE_VERIFIED==='1' && !user.emailVerified },
         scopes: ['openid', 'profile'],
         requireOpenId: true,
         allowDynamicClientRegistration: false,
@@ -94,23 +102,25 @@ function createAuth(env: Env, trustedSignin: ReturnType<typeof createTrustedSign
         accessTokenExpiresIn: 600,
         advertisedMetadata: {
           scopes_supported: ['openid', 'profile'],
-          claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'sid', 'scope', 'azp', 'name', 'picture', 'given_name', 'family_name', 'preferred_username', 'https://diamondbot.pages.dev/claims/diamond_id'],
+          claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'sid', 'scope', 'azp', 'name', 'picture', 'given_name', 'family_name', 'preferred_username', 'https://diamondbot.pages.dev/claims/diamond_id', 'https://diamondbot.pages.dev/claims/diamond_device_verified'],
           token_endpoint_auth_methods_supported: ['none'],
         },
-        customIdTokenClaims: ({ user }) => ({
+        customIdTokenClaims: async ({ user }) => ({
+          ...(await nativeFirst.nativeVerified(user.id)?{'https://diamondbot.pages.dev/claims/diamond_device_verified':true}:{}),
           preferred_username: user.username || undefined,
           'https://diamondbot.pages.dev/claims/diamond_id': user.username || undefined,
         }),
-        customUserInfoClaims: ({ user, scopes }) => scopes.includes('profile')
-          ? { preferred_username: user.username || undefined, 'https://diamondbot.pages.dev/claims/diamond_id': user.username || undefined }
+        customUserInfoClaims: async ({ user, scopes }) => scopes.includes('profile')
+          ? { preferred_username: user.username || undefined, 'https://diamondbot.pages.dev/claims/diamond_id': user.username || undefined, ...(await nativeFirst.nativeVerified(user.id)?{'https://diamondbot.pages.dev/claims/diamond_device_verified':true}:{}) }
           : {},
       }),
     ],
     databaseHooks: {
-      session: { create: { before: trustedSignin.beforeSession } },
+      session: { create: { before: async session => { if(!await nativeFirst.beforeSession(session))await trustedSignin.beforeSession(session); } } },
       user: {
         create: {
           before: async (user) => {
+            nativeFirst.checkUserCreate(user);
             if (typeof user.username !== 'string' || !/^[A-Za-z0-9._-]{3,32}$/.test(user.username)) {
               throw new APIError('BAD_REQUEST', {
                 message: 'Every DIAMOND account must have a unique DIAMOND ID between 3 and 32 characters.',
@@ -274,16 +284,46 @@ export default {
       const limited=await env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER.limit({key:ip+':'+lane});
       if(!limited.success) return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
     }
-    const trustedPush = createTrustedSigninPush({db:env.DB,
+    const nativePath=/^\/api\/identity\/native-first\/(start|registration-options|register-passkey|assertion-options|verify-passkey|activation-code|activate|return\/(start|verify)|recovery\/(start|registration-options|register-passkey|assertion-options|verify-passkey|complete))$/.test(url.pathname) || /^\/api\/auth\/diamond-native\//.test(url.pathname);
+    if(url.pathname==='/api/identity/native-first-capability') {
+      if(request.method!=='GET')return Response.json({error:'METHOD_NOT_ALLOWED'},{status:405,headers:{'cache-control':'no-store'}});
+      if(env.DIAMOND_NATIVE_FIRST_ENABLED!=='1')return Response.json({nativeFirstEnabled:false},{headers:{'cache-control':'no-store'}});
+      if(typeof env.DIAMOND_NATIVE_FIRST_SECRET!=='string'||env.DIAMOND_NATIVE_FIRST_SECRET.length<32||typeof env.DIAMOND_NATIVE_FIRST_RATE_LIMITER?.limit!=='function'||env.DIAMOND_TRUSTED_SIGNIN_ENABLED!=='1'||typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET!=='string'||env.DIAMOND_TRUSTED_SIGNIN_SECRET.length<32||typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit!=='function')return Response.json({error:'NATIVE_SIGNUP_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      return Response.json({nativeFirstEnabled:true},{headers:{'cache-control':'no-store'}});
+    }
+    if(nativePath&&env.DIAMOND_NATIVE_FIRST_ENABLED==='1'){
+      const ip=request.headers.get('cf-connecting-ip');
+      if(!ip||ip.length>64||!env.DIAMOND_NATIVE_FIRST_RATE_LIMITER)return Response.json({error:'NATIVE_SIGNUP_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});
+      const limited=await env.DIAMOND_NATIVE_FIRST_RATE_LIMITER.limit({key:ip});
+      if(!limited.success)return Response.json({error:'TRY_LATER'},{status:429,headers:{'cache-control':'no-store'}});
+    }
+    const nativeFirst=createNativeFirst({db:env.DB,enabled:env.DIAMOND_NATIVE_FIRST_ENABLED==='1'&&env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1'&&typeof env.DIAMOND_TRUSTED_SIGNIN_SECRET==='string'&&env.DIAMOND_TRUSTED_SIGNIN_SECRET.length>=32&&typeof env.DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER?.limit==='function',secret:env.DIAMOND_NATIVE_FIRST_SECRET,authOrigin:env.APP_ORIGIN});
+    const trustedPush = createTrustedSigninPush({db:env.DB,nativeEnabled:env.DIAMOND_NATIVE_FIRST_ENABLED==='1',
       enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1' && env.DIAMOND_TRUSTED_PUSH_ENABLED==='1',
       vapidPrivateJwk:env.DIAMOND_TRUSTED_PUSH_VAPID_PRIVATE_JWK,
       vapidSubject:env.DIAMOND_TRUSTED_PUSH_VAPID_SUBJECT,
     });
-    const trustedSignin = createTrustedSignIn({push:trustedPush,queue:typeof ctx?.waitUntil==='function' ? (task:Promise<unknown>)=>ctx.waitUntil(task) : undefined,db:env.DB,origin:env.APP_ORIGIN,
+    const trustedSignin = createTrustedSignIn({nativeVerified:nativeFirst.nativeVerified,push:trustedPush,queue:typeof ctx?.waitUntil==='function' ? (task:Promise<unknown>)=>ctx.waitUntil(task) : undefined,db:env.DB,origin:env.APP_ORIGIN,
       enabled:env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1',secret:env.DIAMOND_TRUSTED_SIGNIN_SECRET,
       send:env.DIAMOND_EMAIL_VERIFICATION_ENABLED==='1' ? createBrevoVerificationSender({apiKey:env.BREVO_API_KEY,from:env.BREVO_VERIFICATION_FROM}) : null,
     });
-    const auth = createAuth(env,trustedSignin);
+    const auth = createAuth(env,trustedSignin,nativeFirst);
+    if(nativePath) {
+      if(/^\/api\/auth\/diamond-native\//.test(url.pathname)) {
+        const response=await auth.handler(request);const headers=new Headers(response.headers);headers.set('cache-control','no-store');return new Response(response.body,{status:response.status,headers});
+      }
+      if(/\/native-first\/(activate|return\/(start|verify)|recovery\/.*)$/.test(url.pathname)){
+        const forwarded=new URL(request.url);forwarded.pathname=url.pathname.replace('/api/identity/native-first/','/api/auth/diamond-native/');
+        const response=await auth.handler(new Request(forwarded,request));const headers=new Headers(response.headers);headers.set('cache-control','no-store');return new Response(response.body,{status:response.status,headers});
+      }
+      return nativeFirst.handle(request,auth);
+    }
+    // Ordinary application endpoints must not accept a native provisional
+    // account even if a raw internal session cookie were somehow presented.
+    if(request.headers.get('cookie')?.includes('better-auth.session_token=')) {
+      const ordinary=await auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}});
+      if(nativePlaceholder(ordinary?.user?.email)&&!await nativeFirst.nativeVerified(ordinary.user.id))return Response.json({error:'NATIVE_DEVICE_PROOF_REQUIRED'},{status:403,headers:{'cache-control':'no-store'}});
+    }
     const noStoreIdentity = async (r:Request) => {
       const response=await auth.handler(r);
       const headers=new Headers(response.headers);headers.set('cache-control','no-store');
@@ -303,9 +343,9 @@ export default {
     if (['/api/identity/trusted-device','/api/identity/sign-in-requests','/api/identity/trusted-device/enroll/request','/api/identity/trusted-device/enroll/confirm','/api/identity/device-subscribe','/api/identity/device-unsubscribe'].includes(url.pathname)) {
       return trustedSignin.handle(request,()=>auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}}));
     }
-    if(env.DIAMOND_TRUSTED_SIGNIN_ENABLED==='1' && /^\/api\/auth\/oauth2\/(authorize|consent|continue)\/?$/.test(url.pathname)) {
+    if(/^\/api\/auth\/oauth2\/(authorize|consent|continue)\/?$/.test(url.pathname)) {
       const session=await auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}});
-      if(session && !session.user.emailVerified) return Response.json({error:'VERIFIED_SESSION_REQUIRED'},{status:403,headers:{'cache-control':'no-store'}});
+      if(session && (nativePlaceholder(session.user.email)?!await nativeFirst.nativeVerified(session.user.id):env.DIAMOND_OAUTH_REQUIRE_VERIFIED==='1'&&!session.user.emailVerified)) return Response.json({error:'VERIFIED_SESSION_REQUIRED'},{status:403,headers:{'cache-control':'no-store'}});
     }
     if (url.pathname === '/api/identity/recovery/request' || url.pathname === '/api/identity/recovery/reset') {
       const recoverySender = env.DIAMOND_PASSWORD_RECOVERY_ENABLED === '1'
@@ -330,7 +370,10 @@ export default {
       return handleEmailVerification(request, { origin: env.APP_ORIGIN, db: env.DB,
         secret: env.DIAMOND_OTP_SECRET,
         send,
-        getSession: () => auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } }),
+        getSession: async () => {
+          const session=await auth.api.getSession({headers:request.headers,query:{disableCookieCache:true}});
+          return nativePlaceholder(session?.user?.email)?null:session;
+        },
       });
     }
     if (url.pathname === '/api/identity/claim-id') {
