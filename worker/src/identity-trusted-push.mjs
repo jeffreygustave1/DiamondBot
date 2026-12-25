@@ -96,9 +96,9 @@ async function deliver(vapid,raw,fetcher,now){
   return response.status===201?"accepted":"unavailable";
  }catch{return "unavailable";}
 }
-const ACTIVE="JOIN identity_trusted_session t ON t.session_id=p.session_id AND t.user_id=p.user_id JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy policy ON policy.user_id=t.user_id JOIN user u ON u.id=t.user_id AND u.emailVerified=1";
+const ACTIVE="JOIN identity_active_trusted_session t ON t.session_id=p.session_id AND t.user_id=p.user_id JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy policy ON policy.user_id=t.user_id JOIN user u ON u.id=t.user_id AND u.emailVerified=1";
 const LIVE="datetime(s.expiresAt)>datetime(?) AND (p.expires_ms IS NULL OR p.expires_ms>?)";
-const trusted="SELECT t.session_id FROM identity_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy policy ON policy.user_id=t.user_id JOIN user u ON u.id=t.user_id AND u.emailVerified=1 WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)";
+const trusted="SELECT t.session_id FROM identity_active_trusted_session t JOIN session s ON s.id=t.session_id AND s.userId=t.user_id JOIN identity_signin_policy policy ON policy.user_id=t.user_id JOIN user u ON u.id=t.user_id AND u.emailVerified=1 WHERE t.user_id=? AND t.session_id=? AND datetime(s.expiresAt)>datetime(?)";
 const inactiveResult=()=>({ok:false,enrolled:false});
 // This factory is invoked server-side only. Caller must supply authenticated session IDs,
 // never IDs from client JSON. notify accepts only verified password-stage userId.
@@ -167,7 +167,7 @@ export function createTrustedSigninPush({db,enabled=false,vapidPrivateJwk,vapidS
   try{
    const t=now();
    await db.prepare("DELETE FROM identity_push_dispatch WHERE challenge_id IN (SELECT challenge_id FROM identity_push_dispatch WHERE day<? LIMIT 1000)").bind(dayOf(t-8*86400000)).run();
-   await db.prepare("DELETE FROM identity_trusted_push WHERE session_id IN (SELECT p.session_id FROM identity_trusted_push p LEFT JOIN identity_trusted_session d ON d.session_id=p.session_id AND d.user_id=p.user_id LEFT JOIN session s ON s.id=p.session_id AND s.userId=p.user_id WHERE d.session_id IS NULL OR s.id IS NULL OR datetime(s.expiresAt)<=datetime(?) OR p.expires_ms<=? LIMIT 100)").bind(iso(t),t).run();
+   await db.prepare("DELETE FROM identity_trusted_push WHERE session_id IN (SELECT p.session_id FROM identity_trusted_push p LEFT JOIN identity_active_trusted_session d ON d.session_id=p.session_id AND d.user_id=p.user_id LEFT JOIN session s ON s.id=p.session_id AND s.userId=p.user_id WHERE d.session_id IS NULL OR s.id IS NULL OR datetime(s.expiresAt)<=datetime(?) OR p.expires_ms<=? LIMIT 100)").bind(iso(t),t).run();
    return {ok:true};
   }catch{return {ok:false};}
  }

@@ -26,6 +26,11 @@ on:
         required: false
         default: ""
         type: string
+      managed_devices:
+        description: "Optional: type DEVICES to activate verified owner session controls"
+        required: false
+        default: ""
+        type: string
       backup_signin:
         description: "Optional: type BACKUP to enable non-destructive verified-contact sign-in fallback"
         required: false
@@ -306,6 +311,16 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: printf '%s' '1' | npx wrangler secret put DIAMOND_BACKUP_SIGNIN_ENABLED --config worker/wrangler.toml
+
+      - name: Install reviewed managed-device controls (explicit activation only)
+        if: ${{ inputs.managed_devices == 'DEVICES' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          DIAMOND_MANAGED_DEVICE_SECRET: ${{ secrets.DIAMOND_MANAGED_DEVICE_SECRET }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e 'const s=process.env.DIAMOND_MANAGED_DEVICE_SECRET;if(!/^[a-f0-9]{64}$/i.test(s||""))throw Error("Missing stable managed-device encryption key");process.stdout.write(JSON.stringify({DIAMOND_MANAGED_DEVICE_SECRET:s,DIAMOND_MANAGED_DEVICES_ENABLED:"1"}))' | npx wrangler secret bulk --config worker/wrangler.toml
 
       - name: Deploy Diamond Bot API Worker
         env:

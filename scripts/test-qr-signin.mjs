@@ -28,7 +28,7 @@ try{
  const {default:worker}=await import(bundle);sqlite=new DatabaseSync(join(dir,'identity.sqlite'));sqlite.exec('PRAGMA foreign_keys=ON');
  for(const f of (await readdir(join(root,'worker/migrations'))).filter(x=>x.endsWith('.sql')).sort())sqlite.exec(await readFile(join(root,'worker/migrations',f),'utf8'));
  const hits={n:0},limiter={limit:async()=>({success:true})};
- const env={DB:wrap(sqlite,hits),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_NATIVE_ONBOARDING_ENABLED:'1',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:limiter,DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:limiter,DIAMOND_QR_SIGNIN_ENABLED:'1',DIAMOND_QR_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_QR_EDGE_LIMITER:limiter};
+ const env={DB:wrap(sqlite,hits),APP_ORIGIN:identity,BETTER_AUTH_SECRET:randomBytes(48).toString('hex'),DIAMOND_NATIVE_FIRST_ENABLED:'1',DIAMOND_NATIVE_ONBOARDING_ENABLED:'1',DIAMOND_NATIVE_FIRST_SECRET:randomBytes(32).toString('hex'),DIAMOND_NATIVE_FIRST_RATE_LIMITER:limiter,DIAMOND_TRUSTED_SIGNIN_ENABLED:'1',DIAMOND_TRUSTED_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_TRUSTED_SIGNIN_RATE_LIMITER:limiter,DIAMOND_QR_SIGNIN_ENABLED:'1',DIAMOND_FULL_ID_REQUIRED:'1',DIAMOND_MANAGED_DEVICES_ENABLED:'1',DIAMOND_MANAGED_DEVICE_SECRET:randomBytes(32).toString('hex'),DIAMOND_ACCOUNT_SETTINGS_EDGE_LIMITER:limiter,DIAMOND_QR_SIGNIN_SECRET:randomBytes(32).toString('hex'),DIAMOND_QR_EDGE_LIMITER:limiter};
  globalThis.fetch=async()=>{throw Error('No external network in QR fixture');};
  const call=async(path,{cookie='',body,method=body===undefined?'GET':'POST',origin=cloud,expected=200,extra={}}={})=>{
   const response=await worker.fetch(new Request(identity+path,{method,headers:{origin,cookie,'cf-connecting-ip':'192.0.2.66','user-agent':'Mozilla Windows NT fixture',...(body===undefined?{}:{'content-type':'application/json'}),...extra},...(body===undefined?{}:{body:JSON.stringify(body)})}),env,{waitUntil(){}});
@@ -126,7 +126,7 @@ try{
   return q('redeem',{cookie:r.cookie,body:{trustThisDevice:true}});
  };
  const nativeB=await trustViaQr();assert.deepEqual(nativeB.data,{ok:true,enrolled:true});
- const nativeC=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'qr-bob',password}});
+ const nativeC=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'qr-bob@Diamond.com',password}});
  await call('/api/identity/sign-in-requests',{origin:identity,cookie:nativeC.cookie,expected:401});
  const aRequests=(await call('/api/identity/sign-in-requests',{origin:identity,cookie:bob.cookie})).data.requests,bRequests=(await call('/api/identity/sign-in-requests',{origin:identity,cookie:nativeB.cookie})).data.requests;
  assert.deepEqual(aRequests,bRequests);assert.equal(aRequests.length,1);
@@ -138,17 +138,85 @@ try{
  const capped=await trustViaQr();assert.deepEqual(capped.data,{ok:true,enrolled:false,trustLimitReached:true});
  assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:capped.cookie})).data.user.id,bob.uid);
  await call('/api/identity/sign-in-requests',{origin:identity,cookie:capped.cookie,expected:403});
- const cappedMail=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'qr-bob',password}});
+ const cappedMail=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'qr-bob@Diamond.com',password}});
  const cappedCode=(await call('/api/identity/sign-in-requests',{origin:identity,cookie:bob.cookie})).data.requests[0].code;
  const cappedSigned=await call('/api/identity/sign-in/confirm',{origin:identity,cookie:cappedMail.cookie,body:{code:cappedCode,trustThisDevice:true}});
  assert.deepEqual(cappedSigned.data,{ok:true,enrolled:false,trustLimitReached:true});
  assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:cappedSigned.cookie})).data.user.id,bob.uid);
- const returnPasskey=await call(native+'return/start',{body:{identifier:'qr-bob',password}});
+ const returnPasskey=await call(native+'return/start',{body:{identifier:'qr-bob@Diamond.com',password}});
  const capPasskey=await call(native+'return/verify',{cookie:returnPasskey.cookie,body:bob.k.assertion(returnPasskey.data.options,{counter:counter++})});
  assert.deepEqual(capPasskey.data,{ok:true,deviceVerified:true,enrolled:false,trustLimitReached:true});
  assert.equal(ownerTrusted(),10);
  assert.equal((await call('/api/identity/trusted-device',{origin:identity,cookie:bob.cookie})).data.enrolled,true);
  assert.equal((await call('/api/identity/trusted-device',{origin:identity,cookie:nativeB.cookie})).data.enrolled,true);
+ // Genuine managed-device lock targets the exact signed session; labels
+ // and encrypted handles disclose neither raw session IDs, token nor IP.
+ const managed='/api/identity/account/devices';
+ sqlite.prepare("UPDATE identity_trusted_session SET created_ms=created_ms-120000 WHERE user_id=?").run(bob.uid);
+ const listing=async(cookie=bob.cookie)=>call(managed,{origin:identity,cookie});
+ const listed=(await listing()).data;
+ assert.equal(listed.managementAvailable,true);assert.equal(listed.lockAvailable,true);
+ assert.ok(listed.devices.some(d=>!d.trusted));assert.ok(listed.devices.some(d=>d.trusted&&d.current));assert.equal(listed.nextCursor,null);
+ const bSelf=(await listing(nativeB.cookie)).data.devices.find(d=>d.current);
+ const aSelf=listed.devices.find(d=>d.current);
+ assert.ok(bSelf.trusted&&!bSelf.locked);assert.equal(bSelf.label,'Windows device');assert.ok(!JSON.stringify(listed).includes(bob.uid));assert.ok(!JSON.stringify(listed).includes('192.0.2.66'));
+ const doDevice=(action,deviceId,currentPassword=password,cookie=bob.cookie,expected=200)=>call(managed+'/'+action,{origin:identity,cookie,body:{deviceId,currentPassword},expected});
+ await doDevice('lock',aSelf.id,password,bob.cookie,409);
+ await doDevice('lock',bSelf.id,password,capped.cookie,403);
+ await doDevice('lock',bSelf.id,'wrong',bob.cookie,401);
+ sqlite.prepare("UPDATE identity_managed_device_attempt SET created_ms=created_ms-6000").run();
+ // OAuth access token and a separate unredeemed authorization code are
+ // actually issued from B before locking B.
+ async function oauthB(){
+  const v=randomBytes(32).toString('base64url');
+  const url='/api/auth/oauth2/authorize?'+new URLSearchParams({response_type:'code',client_id:clientId,redirect_uri:redirectUri,scope:'openid profile',state:'lock-fixture-state',code_challenge:b64(sha(v)),code_challenge_method:'S256'});
+  const res=await worker.fetch(new Request(identity+url,{headers:{cookie:nativeB.cookie,accept:'application/json'}}),env);
+  const loc=res.headers.get('location')||(await res.json()).url;
+  const target=new URL(loc,identity);
+  if(target.pathname==='/consent'){
+   const keys=new Set(['sig','ba_param',...target.searchParams.getAll('ba_param')]);
+   const c=await call('/api/auth/oauth2/consent',{origin:identity,cookie:nativeB.cookie,body:{accept:true,oauth_query:new URLSearchParams([...target.searchParams].filter(([k])=>keys.has(k))).toString()}});
+   return {code:new URL(c.data.url).searchParams.get('code'),v};
+  }
+  return {code:target.searchParams.get('code'),v};
+ }
+ const exchange=async({code,v})=>worker.fetch(new Request(identity+'/api/auth/oauth2/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'authorization_code',client_id:clientId,redirect_uri:redirectUri,code,code_verifier:v})}),env);
+ const issuedB=await exchange(await oauthB());assert.equal(issuedB.status,200);
+ const accessB=(await issuedB.json()).access_token;
+ const pendingAuthorization=await oauthB();assert.ok(pendingAuthorization.code);
+ async function infoB(){return worker.fetch(new Request(identity+'/api/auth/oauth2/userinfo',{headers:{authorization:'Bearer '+accessB}}),env);}
+ assert.equal((await infoB()).status,200);
+ const pendingQr=await q('start',{body:{}}),pendingQrFields={requestId:pendingQr.data.requestId,matchingNumber:pendingQr.data.matchingNumber};
+ const bOpt=(await q('approve/options',{cookie:nativeB.cookie,body:pendingQrFields})).data.options;
+ await q('approve/confirm',{cookie:nativeB.cookie,body:{...pendingQrFields,credential:bob.k.assertion(bOpt,{counter:counter++})}});
+ const pendingMail=await call('/api/identity/sign-in/start',{origin:identity,body:{identifier:'qr-bob@Diamond.com',password}});
+ const pendingMailCode=(await call('/api/identity/sign-in-requests',{origin:identity,cookie:nativeB.cookie})).data.requests[0].code;
+ const trustBefore=ownerTrusted();
+ assert.deepEqual((await doDevice('lock',bSelf.id)).data,{ok:true});
+ assert.equal(ownerTrusted(),trustBefore);
+ assert.equal((await listing()).data.devices.filter(d=>d.locked&&d.trusted).length,1);
+ await call('/api/auth/get-session',{origin:identity,cookie:nativeB.cookie,expected:423});
+ await call('/api/identity/sign-in-requests',{origin:identity,cookie:nativeB.cookie,expected:401});
+ await q('inspect?request='+pendingQr.data.requestId,{cookie:nativeB.cookie,expected:401});
+ await q('redeem',{cookie:pendingQr.cookie,body:{},expected:409});
+ await call('/api/identity/sign-in/confirm',{origin:identity,cookie:pendingMail.cookie,body:{code:pendingMailCode},expected:400});
+ assert.notEqual((await infoB()).status,200);
+ assert.notEqual((await exchange(pendingAuthorization)).status,200);
+ await call(managed,{origin:identity,cookie:nativeB.cookie,expected:401});
+ await doDevice('unlock',bSelf.id,password,nativeB.cookie,401);
+ assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:bob.cookie})).data.user.id,bob.uid);
+ // Restore the retained cookie only from A's password-confirmed trusted session.
+ sqlite.prepare("UPDATE identity_managed_device_attempt SET created_ms=created_ms-6000").run();
+ assert.deepEqual((await doDevice('unlock',bSelf.id)).data,{ok:true});
+ assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:nativeB.cookie})).data.user.id,bob.uid);
+ assert.equal((await call('/api/identity/trusted-device',{origin:identity,cookie:nativeB.cookie})).data.enrolled,true);
+ assert.notEqual((await infoB()).status,200,'unlock cannot resurrect previously revoked access token');
+ assert.equal((await listing()).data.devices.filter(d=>d.locked).length,0);
+ sqlite.prepare("UPDATE identity_managed_device_attempt SET created_ms=created_ms-6000").run();
+ assert.deepEqual((await doDevice('remove',bSelf.id)).data,{ok:true});
+ assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:nativeB.cookie})).data,null);
+ assert.equal(ownerTrusted(),trustBefore-1);
+ assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:bob.cookie})).data.user.id,bob.uid);
  const day=new Date().toISOString().slice(0,10);
  // A household already exhausted under the prior ten-start limit can use
  // the remaining twenty starts without refunding or clearing its daily count.
