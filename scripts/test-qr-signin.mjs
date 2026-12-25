@@ -16,8 +16,14 @@ function passkey(){
   assertion(options,{counter=1,uv=true,origin=cloud,rp='diamondcloud.pages.dev',otherKey=false}={}){const client=Buffer.from(JSON.stringify({type:'webauthn.get',challenge:options.challenge,origin,crossOrigin:false})),count=Buffer.alloc(4);count.writeUInt32BE(counter);const data=Buffer.concat([sha(rp),Buffer.from([uv?0x05:0x01]),count]);return {id:b64(id),rawId:b64(id),type:'public-key',response:{clientDataJSON:b64(client),authenticatorData:b64(data),signature:b64(sign('sha256',Buffer.concat([data,sha(client)]),otherKey?generateKeyPairSync('ec',{namedCurve:'prime256v1'}).privateKey:pair.privateKey)),userHandle:null},clientExtensionResults:{}};}
  };
 }
+let managedRemoveCascadeCount=0;
 function wrap(native,counter){
- const brand=new WeakSet();const stmt=(sql,values=[])=>{const w={bind(...a){return stmt(sql,a)},first(){counter.n++;return native.prepare(sql).get(...values)??null},all(){counter.n++;return {results:native.prepare(sql).all(...values)}},run(){counter.n++;return {meta:{changes:Number(native.prepare(sql).run(...values).changes)}}}};brand.add(w);return w};
+ const brand=new WeakSet();const stmt=(sql,values=[])=>{const w={bind(...a){return stmt(sql,a)},first(){counter.n++;return native.prepare(sql).get(...values)??null},all(){counter.n++;return {results:native.prepare(sql).all(...values)}},run(){counter.n++;const managedDelete=sql.startsWith('DELETE FROM session WHERE id=? AND userId=? AND EXISTS(SELECT 1 FROM identity_managed_device_attempt');
+  const before=managedDelete?native.prepare('SELECT total_changes() AS n').get().n:0;
+  const result=native.prepare(sql).run(...values);
+  const changes=managedDelete?native.prepare('SELECT total_changes() AS n').get().n-before:Number(result.changes);
+  if(managedDelete&&changes>1)managedRemoveCascadeCount++;
+  return {meta:{changes}}}};brand.add(w);return w};
  return {native,prepare:stmt,batch(stmts){assert.ok(stmts.every(s=>brand.has(s)));native.exec('BEGIN IMMEDIATE');try{const r=stmts.map(s=>s.run());native.exec('COMMIT');return r}catch(e){native.exec('ROLLBACK');throw e}}};
 }
 try{
@@ -216,6 +222,7 @@ try{
  assert.deepEqual((await doDevice('remove',bSelf.id)).data,{ok:true});
  assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:nativeB.cookie})).data,null);
  assert.equal(ownerTrusted(),trustBefore-1);
+ assert.ok(managedRemoveCascadeCount>0,'D1-like delete metadata included cascaded trusted-session deletion');
  assert.equal((await call('/api/auth/get-session',{origin:identity,cookie:bob.cookie})).data.user.id,bob.uid);
  const day=new Date().toISOString().slice(0,10);
  // A household already exhausted under the prior ten-start limit can use
