@@ -42,7 +42,7 @@ test("provider only reports acceptance from actual 201 message ID and fixed limi
  let sent;const fetcher=async(url,options)=>{sent={url,options};return Response.json({messageId:"synthetic"}, {status:201})};
  const send=createBrevoVerificationSender({apiKey:"synthetic-api-key-not-production",from:"owner@example.invalid",fetcher});
  const id="a1234567-1234-1234-1234-123456789012";assert.equal(await send({email:"recipient@example.invalid",code:"012345",requestId:id}),true);
- assert.equal(sent.url,"https://api.brevo.com/v3/smtp/email");assert.equal(sent.options.redirect,"error");
+ assert.equal(sent.url,"https://api.brevo.com/v3/smtp/email");assert.equal(sent.options.redirect,"manual");
  const body=JSON.parse(sent.options.body);assert.deepEqual(body.to,[{email:"recipient@example.invalid"}]);assert.equal(body.sender.name,"DIAMOND Identity");assert.match(body.textContent,/012345/);assert.equal(body.headers.IdempotencyKey,id);
  const fail=createBrevoVerificationSender({apiKey:"synthetic-api-key-not-production",from:"owner@example.invalid",fetcher:async()=>Response.json({},{status:429})});
  assert.equal(await fail({email:"recipient@example.invalid",code:"012345",requestId:id}),false);
@@ -56,4 +56,14 @@ test("per-account and global ceilings stay within the free delivery budget",asyn
  g.sql.prepare("INSERT INTO identity_email_budget(day,reserved_count) VALUES(?,200)").run(day);
  assert.equal((await g.call("request")).status,429);assert.equal(g.captured.length,0);
  assert.equal(g.sql.prepare("SELECT reserved_count FROM identity_email_budget WHERE day=?").get(day).reserved_count,200);
+});
+
+test("legacy Worker compatibility uses manual redirect and fails closed on provider 3xx",async()=>{
+ const seen=[];
+ const send=createBrevoVerificationSender({apiKey:"synthetic-key-long-enough",from:"sender@example.invalid",fetcher:async(url,opt)=>{
+  seen.push({url,redirect:opt.redirect});
+  return new Response(null,{status:302,headers:{location:"https://other.example.invalid"}});
+ }});
+ assert.equal(await send({email:"only@example.invalid",code:"123456",requestId:"00000000-0000-4000-8000-000000000000"}),false);
+ assert.deepEqual(seen,[{url:"https://api.brevo.com/v3/smtp/email",redirect:"manual"}]);
 });
