@@ -18,3 +18,11 @@ migrations_dir = "migrations"
 [[services]]
 binding = "ASSISTANT"
 service = "diamondsite-assistant"
+
+# Approximate edge limiter in addition to durable D1 budgets.
+[[ratelimits]]
+name = "RECOVERY_EDGE_LIMITER"
+namespace_id = "2026122501"
+  [ratelimits.simple]
+  limit = 15
+  period = 60
