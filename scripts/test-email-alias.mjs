@@ -188,7 +188,7 @@ try{
  await post(a,"/prove",{challengeId:nRace.challengeId,currentPassword:password,assertion:makeAssertion(nRace.options,{counter:5})});
  const lRaceProof=(await get(l,"/inbox")).data.messages.find(x=>x.challengeId===lRace.challengeId);
  await post(l,"/prove",{challengeId:lRace.challengeId,currentPassword:password,code:lRaceProof.code});
- async function rawConfirm(cookie,id){return worker.fetch(new Request(identity+email+"/confirm",{method:"POST",headers:{origin:identity,cookie,"content-type":"application/json"},body:JSON.stringify({challengeId:id,code:aliasRequestCodes.get(id)})}),env);}
+ async function rawConfirm(cookie,id){return worker.fetch(new Request(identity+email+"/confirm",{method:"POST",headers:{origin:identity,cookie,"cf-connecting-ip":"192.0.2.10","content-type":"application/json"},body:JSON.stringify({challengeId:id,code:aliasRequestCodes.get(id)})}),env);}
  const raced=await Promise.all([rawConfirm(a,nRace.challengeId),rawConfirm(l,lRace.challengeId)]);
  assert.equal(raced.filter(r=>r.status===200).length,1,"exactly one verified alias owner claims concurrent normalized address");
  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM identity_verified_email_alias WHERE email_normalized='race@example.net'").get().n,1);
@@ -213,7 +213,7 @@ try{
  const unlinkProof=(await get(l,"/inbox")).data.messages.find(x=>x.challengeId===unlinkRace.challengeId);
  const finalRace=await Promise.all([
   rawConfirm(l,changeLegacy.challengeId),
-  worker.fetch(new Request(identity+email+"/prove",{method:"POST",headers:{origin:identity,cookie:l,"content-type":"application/json"},body:JSON.stringify({challengeId:unlinkRace.challengeId,currentPassword:password,code:unlinkProof.code})}),env)
+  worker.fetch(new Request(identity+email+"/prove",{method:"POST",headers:{origin:identity,cookie:l,"cf-connecting-ip":"192.0.2.10","content-type":"application/json"},body:JSON.stringify({challengeId:unlinkRace.challengeId,currentPassword:password,code:unlinkProof.code})}),env)
  ]);
  assert.equal(finalRace.filter(r=>r.status===200).length,1);
  const finalLegacy=sqlite.prepare("SELECT email_normalized FROM identity_verified_email_alias WHERE user_id=?").get(luid);
