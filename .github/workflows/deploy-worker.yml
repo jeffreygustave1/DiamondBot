@@ -64,9 +64,11 @@ jobs:
           APP_ORIGIN: "https://diamondbot.pages.dev"
           DISCORD_PUBLIC_KEY: "22292df819c1d0f5082b59ffcd6f96d0bf04a515ae372fa1a97d5b314df58d04"
           BETTER_AUTH_SECRET: ${{ secrets.DIAMOND_BOT_BETTER_AUTH_SECRET }}
+          TRUSTED_PUSH_CONFIRMATION: ${{ inputs.trusted_push }}
+          TRUSTED_SIGNIN_CONFIRMATION: ${{ inputs.trusted_signin }}
         run: |
           set -euo pipefail
-          if [[ "${{ inputs.trusted_push }}" == PUSH && "${{ inputs.trusted_signin }}" != TRUSTED ]]; then
+          if [[ "$TRUSTED_PUSH_CONFIRMATION" == PUSH && "$TRUSTED_SIGNIN_CONFIRMATION" != TRUSTED ]]; then
             echo "Push requires explicit trusted sign-in activation."; exit 1
           fi
           test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "Missing GitHub variable CLOUDFLARE_ACCOUNT_ID"; exit 1; }
