@@ -25,6 +25,11 @@ try{
  const {default:worker}=await import(bundle);
  sqlite=new DatabaseSync(join(dir,"identity.sqlite"));sqlite.exec("PRAGMA foreign_keys=ON");
  for(const file of (await readdir(join(root,"worker/migrations"))).filter(x=>x.endsWith(".sql")).sort())sqlite.exec(await readFile(join(root,"worker/migrations",file),"utf8"));
+ const staged=sqlite.prepare("SELECT id,disabled FROM oauthClient WHERE id IN (?,?,?) ORDER BY id").all("diamondlounge-secure-first-party","diamondsite-community-first-party","diamondsite-profile-photo");
+ assert.equal(staged.length,3);assert.ok(staged.every(x=>x.disabled===1),"all new production registrations must be staged disabled");
+ // Activate only the disposable isolated fixture to test actual OAuth consent.
+ sqlite.prepare("UPDATE oauthClient SET disabled=0 WHERE id=? AND disabled=1").run("diamondsite-profile-photo");
+
  const env={DB:wrap(sqlite),APP_ORIGIN:origin,BETTER_AUTH_SECRET:randomBytes(48).toString("hex"),DIAMOND_SITE_PROFILE_SCOPE_ENABLED:"1"};
  const call=async(path,{cookie="",method="GET",body,headers={}}={})=>worker.fetch(new Request(origin+path,{method,headers:{origin,cookie,...headers},...(body===undefined?{}:{body})}),env);
  async function signup(name){
