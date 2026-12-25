@@ -117,6 +117,23 @@ try{
  await call('/api/auth/sign-out',{origin:identity,cookie:alice.cookie,body:{}});
  await q('redeem',{cookie:stale.cookie,body:{},expected:403});
  const day=new Date().toISOString().slice(0,10);
+ // A household already exhausted under the prior ten-start limit can use
+ // the remaining twenty starts without refunding or clearing its daily count.
+ const network=sqlite.prepare("SELECT scope FROM identity_qr_budget WHERE day=? AND ceiling=30").get(day).scope;
+ sqlite.prepare("UPDATE identity_qr_budget SET count=10,ceiling=10 WHERE scope=? AND day=?").run(network,day);
+ const globalBefore=sqlite.prepare("SELECT count,ceiling FROM identity_qr_budget WHERE scope='qr-global-start' AND day=?").get(day);
+ for(let n=11;n<=30;n++){
+  await q("start",{body:{}});
+  assert.deepEqual({...sqlite.prepare("SELECT count,ceiling FROM identity_qr_budget WHERE scope=? AND day=?").get(network,day)},{count:n,ceiling:30});
+ }
+ await q("start",{body:{},expected:429});
+ assert.deepEqual({...sqlite.prepare("SELECT count,ceiling FROM identity_qr_budget WHERE scope=? AND day=?").get(network,day)},{count:30,ceiling:30});
+ assert.deepEqual({...sqlite.prepare("SELECT count,ceiling FROM identity_qr_budget WHERE scope='qr-global-start' AND day=?").get(day)},{count:globalBefore.count+20,ceiling:100});
+ // Other households still share the unchanged global ceiling.
+ sqlite.prepare("UPDATE identity_qr_budget SET count=99 WHERE scope='qr-global-start' AND day=?").run(day);
+ await q("start",{body:{},extra:{"cf-connecting-ip":"192.0.2.67"}});
+ assert.equal(sqlite.prepare("SELECT count FROM identity_qr_budget WHERE scope='qr-global-start' AND day=?").get(day).count,100);
+ await q("start",{body:{},expected:429,extra:{"cf-connecting-ip":"192.0.2.68"}});
  sqlite.prepare("UPDATE identity_qr_budget SET count=ceiling WHERE scope='qr-global-start' AND day=?").run(day);
  const count=sqlite.prepare('SELECT COUNT(*) AS n FROM identity_qr_request').get().n;
  await q('start',{body:{},expected:429});assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM identity_qr_request').get().n,count);
