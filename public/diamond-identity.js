@@ -5,7 +5,7 @@
   if (!script || script.dataset.diamondIdentityLoaded === 'true') return;
   script.dataset.diamondIdentityLoaded = 'true';
 
-  const issuer = 'https://diamondbot.pages.dev/api/auth';
+  const issuer = 'https://diamondcloud.pages.dev/identity';
   const claimName = 'https://diamondbot.pages.dev/claims/diamond_id';
   const clientId = script.dataset.clientId || '';
   const buttonId = script.dataset.buttonId || 'diamondIdButton';
@@ -59,7 +59,7 @@
     button.dataset.signedIn = identity ? 'true' : 'false';
   };
 
-  async function signIn() {
+  async function signIn(options = {}) {
     if (!clientId) {
       setStatus('DIAMOND ID is not configured for this app yet.', true);
       return;
@@ -69,7 +69,7 @@
     const state = randomValue(24);
     const nonce = randomValue(24);
     sessionStorage.setItem(pendingKey, JSON.stringify({ verifier, challenge, state, nonce, redirectUri, returnUrl: location.href, createdAt: Date.now() }));
-    const url = new URL(`${issuer}/oauth2/authorize`);
+    const url = new URL(`${issuer}/authorize`);
     url.search = new URLSearchParams({
       response_type: 'code',
       client_id: clientId,
@@ -80,6 +80,7 @@
       code_challenge: challenge,
       code_challenge_method: 'S256',
     }).toString();
+    if(options?.create === true) url.searchParams.set('cloud_signup','1');
     location.assign(url.href);
   }
 
@@ -91,10 +92,12 @@
     if (header.alg !== 'EdDSA' && header.alg !== 'RS256' && header.alg !== 'ES256' && header.alg !== 'PS256') {
       throw new Error('The DIAMOND issuer used an unsupported signing algorithm.');
     }
-    const discoveryResponse = await fetch(`${issuer}/.well-known/openid-configuration`, { cache: 'no-store' });
+    const [discoveryResponse,jwksResponse] = await Promise.all([
+      fetch(`${issuer}/metadata`, {cache:'no-store'}),
+      fetch(`${issuer}/keys`, {cache:'no-store'})
+    ]);
     if (!discoveryResponse.ok) throw new Error('Could not load DIAMOND identity discovery metadata.');
     const discovery = await discoveryResponse.json();
-    const jwksResponse = await fetch(discovery.jwks_uri, { cache: 'no-store' });
     if (!jwksResponse.ok) throw new Error('Could not load DIAMOND signing keys.');
     const jwks = await jwksResponse.json();
     const jwk = jwks.keys?.find((key) => key.kid === header.kid && (!key.alg || key.alg === header.alg));
@@ -143,7 +146,7 @@
       return;
     }
     setStatus('Verifying your DIAMOND ID…');
-    const tokenResponse = await fetch(`${issuer}/oauth2/token`, {
+    const tokenResponse = await fetch(`${issuer}/token`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -184,7 +187,7 @@
       const sessionResult = await sessionResponse.json();
       if (!sessionResponse.ok) throw new Error(sessionResult.error || 'The app could not create your DIAMOND session.');
     }
-    const userInfoResponse = await fetch(`${issuer}/oauth2/userinfo`, {
+    const userInfoResponse = await fetch(`${issuer}/userinfo`, {
       headers: { authorization: `Bearer ${tokens.access_token}` },
       cache: 'no-store',
     });
