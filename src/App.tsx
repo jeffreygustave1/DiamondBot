@@ -782,13 +782,13 @@ function App() {
         </nav>
         <div className="sidebar-bottom">
           <span className="profile-gem-clip"><img className="profile-avatar-image" src={user?.image || '/diamond.gif'} alt="" /></span>
-          <details className="profile-appearance"><summary className="profile-copy"><strong>{sessionPending ? 'Checking account…' : user?.name || 'Guest preview'}</strong><small>{user?.email || 'Sign in to your account'}</small></summary><div className="profile-appearance-menu"><AppearanceSelect /></div></details>
+          <details className="profile-appearance"><summary className="profile-copy"><strong>{sessionPending ? 'Checking account…' : user?.name || 'Guest preview'}</strong><small>{user?.email || 'Sign in with your Diamond ID'}</small></summary><div className="profile-appearance-menu"><AppearanceSelect /></div></details>
           {user ? <button className="icon-button" aria-label="Sign out" onClick={() => void authClient.signOut()}>↗</button> : <button className="icon-button" aria-label="Sign in" onClick={() => setAuthOpen(true)}>＋</button>}
         </div>
       </aside>
 
       <main className="main-panel">
-        <header className="topbar"><div className="breadcrumbs"><span>Diamond Bot</span><span className="crumb-separator">/</span><strong>{active}</strong></div><div className="top-actions"><details className="mobile-appearance"><summary>Appearance</summary><div className="profile-appearance-menu"><AppearanceSelect /></div></details><span className="status-pill"><i /> Account foundation</span><button className="help-button">Help & docs</button>{user ? <button className="sign-in-button" onClick={() => void authClient.signOut()}>Sign out <span>↗</span></button> : <button className="sign-in-button" onClick={() => setAuthOpen(true)}>Sign in <span>↗</span></button>}</div></header>
+        <header className="topbar"><div className="breadcrumbs"><span>Diamond Bot</span><span className="crumb-separator">/</span><strong>{active}</strong></div><div className="top-actions"><details className="mobile-appearance"><summary>Appearance</summary><div className="profile-appearance-menu"><AppearanceSelect /></div></details><span className="status-pill"><i /> Account foundation</span><button className="help-button">Help & docs</button>{user ? <button className="sign-in-button" onClick={() => void authClient.signOut()}>Sign out <span>↗</span></button> : <button className="sign-in-button" onClick={() => setAuthOpen(true)} aria-label="Sign in with Diamond ID">Sign in with Diamond ID <span>↗</span></button>}</div></header>
         <section className="page-content">
           <div className="welcome-row"><div><div className="eyebrow">THE COMMUNITY PLATFORM</div><h1>{active === 'Overview' ? 'Your people. Your space.' : active}</h1><p>{current.detail}</p></div><span className="welcome-gem-clip"><img className="welcome-gem-image" src="/diamond.gif" alt="Animated Diamond Bot diamond" /></span></div>
           {inviteToken ? (
